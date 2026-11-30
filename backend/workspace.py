@@ -16,6 +16,7 @@ from .geometry import RGB_VERSION, calibration_metadata
 from .records import SUCCESS
 from .dataset import Dataset
 from .paths import PROJECT_ROOT
+from .auto_review import VERSION as AUTO_REVIEW_VERSION
 
 
 EXPORT_SCOPES = {'keep', 'keep_reviewed', 'reject', 'unsure', 'pending', 'all'}
@@ -109,6 +110,7 @@ class Workspace:
                     'native_picker':supported(),'startup_warning':self.startup_warning,
                     'last_export_parent':self.settings.get('last_export_parent',''),
                     'last_source':self.settings.get('last_source',''),
+                    'last_automatic':self.settings.get('last_automatic',True),
                     'last_input_mode':self.settings.get('last_input_mode','infrared'),
                     'last_parent':self.settings.get('last_parent',str(PROJECT_ROOT.parent / 'outputs'))}
 
@@ -192,6 +194,9 @@ class Workspace:
     def start(self, payload):
         from .sam_backend import ready
         mode=input_mode(payload.get('input_mode','infrared'))
+        automatic = payload.get('automatic', False)
+        if not isinstance(automatic, bool):
+            raise ValueError('自动筛选开关无效')
         source=directory(payload.get('source'))
         parent=directory(payload.get('parent'))
         name=folder_name(payload.get('name',''))
@@ -215,14 +220,17 @@ class Workspace:
             output.mkdir(parents=False,exist_ok=True)
             atomic_json(output/'dataset.json',{'source':str(source),'output':str(output),'backend':'sam2',
                         'frames':rows,'created_at':stamp(),'workflow':'browser_batch','input_mode':mode,
-                        'geometry_version':RGB_VERSION if mode=='rgb' else None})
+                        'geometry_version':RGB_VERSION if mode=='rgb' else None,
+                        **({'automatic_review':AUTO_REVIEW_VERSION} if automatic else {})})
             self.dataset=Dataset(source,output,rows=rows,mode=mode)
-            self.settings.update(last_source=str(source),last_output=str(output),last_parent=str(parent),last_input_mode=mode)
+            self.settings.update(last_source=str(source),last_output=str(output),last_parent=str(parent),last_input_mode=mode,last_automatic=automatic)
             self._remember()
             self.stop_event.clear()
             self.job={'id':secrets.token_hex(8),'status':'running','done':0,'success':0,'failed':0,
                       'total':len(rows),'current':'正在加载SAM模型','output':str(output),
                       'source':str(source),'input_mode':mode,'started_at':stamp(),'errors':[]}
+            if automatic:
+                self.job['screening'] = {'keep': 0, 'reject': 0, 'unsure': 0, 'refined': 0}
             self._persist_job()
             self.worker=threading.Thread(target=self._run,args=(self.dataset,),daemon=False)
             self.worker.start()
@@ -254,7 +262,7 @@ class Workspace:
                     if self.processor:
                         self.processor(row,dataset.output,model)
                     else:
-                        segment_frame(row,dataset.output,model,mode=dataset.input_mode)
+                        segment_frame(row, dataset.output, model, mode=dataset.input_mode, automatic=dataset.automatic)
                     with self.lock:
                         self.job['success']+=1
                 except Exception as e:
@@ -263,6 +271,13 @@ class Workspace:
                         self.job['failed']+=1
                         self.job['errors'].append({'relative_dir':row['relative_dir'],'error':str(e)})
                 with self.lock:
+                    if dataset.automatic:
+                        meta = dataset.metadata(row)
+                        screening = self.job['screening']
+                        decision = meta.get('decision')
+                        screening[decision if decision in ('keep', 'reject', 'unsure') else 'unsure'] += 1
+                        support = (meta.get('automatic_review') or {}).get('rgb_support') or {}
+                        screening['refined'] += int(support.get('applied', False))
                     self.job['done']+=1
                     self._persist_job()
             with self.lock:
@@ -276,6 +291,8 @@ class Workspace:
                 self.job['status']='failed'
                 self.job['current']=str(e)
                 self.job['error']=str(e)
+                if dataset.automatic:
+                    self.job['screening']['unsure'] = sum(dataset.metadata(row).get('decision') == 'unsure' for row in dataset.rows)
         finally:
             with self.lock:
                 self.job['finished_at']=stamp()
@@ -286,7 +303,11 @@ class Workspace:
                     'status':self.job['status'],'reviewed':0,
                     'source':str(dataset.source),'output':str(dataset.output),'input_mode':dataset.input_mode,
                     'error':self.job.get('error'),
-                    'algorithm_note':'每帧临时计算GrabCut候选供SAM单点/框提示；不依赖旧成果目录；所有结果待人工复核'})
+                    'screening':self.job.get('screening'),
+                    'algorithm_note':('SAM 分割后做质量筛选。双目红外使用同帧 RGB 掩码辅助修正。' if dataset.automatic
+                                      else '每帧临时计算 GrabCut 候选供 SAM 提示。所有结果待人工复核。')})
+                if dataset.automatic:
+                    atomic_bytes(dataset.output/'自动筛选记录.csv', self.csv(dataset.dataset_id))
 
     def stop(self):
         with self.lock:
@@ -395,20 +416,28 @@ class Workspace:
             result=io.StringIO()
             writer=csv.writer(result)
             writer.writerow(['耳标','采集时间','筛选','分割状态','备注','源目录','成果目录','分割输入',
-                             '相机','相机型号','相对目录','失败原因','失败时间','失败处理状态','成果已导出','头侧方向'])
+                             '相机','相机型号','相对目录','失败原因','失败时间','失败处理状态','成果已导出','头侧方向','筛选来源','自动筛选原因','RGB辅助修正'])
             chosen=dataset.rows if rows is None else rows
             selected={r['relative_dir'] for r in chosen}
-            report_rows=list(chosen)
+            report_rows=list(dataset.rows if dataset.automatic else chosen)
+            reported={r['relative_dir'] for r in report_rows}
             failures=dataset.failure_records()
             by_rel={r['relative_dir']:r for r in dataset.rows}
             for f in failures:
                 rel=f['relative_dir']
-                if rel and rel not in {r['relative_dir'] for r in report_rows}:
+                if rel and rel not in reported:
                     report_rows.append(by_rel.get(rel,f))
+                    reported.add(rel)
             for row in report_rows:
                 current=by_rel.get(row['relative_dir'])
                 history=[f for f in failures if f['relative_dir']==row['relative_dir']]
-                m=dataset.metadata(current) if current else {**row,'status':'failed' if any(f['failure_status']=='failed' for f in history) else 'resolved'}
+                m=dataset.metadata(current) if current else {**(history[-1] if history else {}), **row,
+                    'status':'failed' if any(f['failure_status']=='failed' for f in history) else 'resolved'}
+                review = m.get('automatic_review') or {}
+                support = review.get('rgb_support') or {}
+                reasons = '；'.join(review.get('reasons', []))
+                if review.get('superseded'):
+                    reasons = '旧掩码的筛选记录：' + reasons
                 writer.writerow([row.get('pig_id',''),row.get('capture_id',''),
                                  {'keep':'保留','reject':'淘汰','unsure':'待定','pending':'未筛选'}.get(m.get('decision','pending')),
                                  m['status'],m.get('notes',''),row.get('source_dir',''),
@@ -417,10 +446,12 @@ class Workspace:
                                  row.get('camera_name',''),row['relative_dir'],'；'.join(dict.fromkeys(f['error'] for f in history)),
                                  '；'.join(dict.fromkeys(f.get('at','') for f in history)),
                                  ('已补充分割' if all(f['failure_status']=='resolved' for f in history) else '未解决') if history else '',
-                                 ('是' if row['relative_dir'] in selected else '否（仅失败记录）') if output else '',
-                                 {'left':'左侧','right':'右侧','up':'上侧','down':'下侧'}.get(m.get('head_side'),'尚未记录')])
+                                 ('是' if row['relative_dir'] in selected else ('否（仅失败记录）' if history else '否')) if output else '',
+                                 {'left':'左侧','right':'右侧','up':'上侧','down':'下侧'}.get(m.get('head_side'),'尚未记录'),
+                                 {'automatic':'自动','manual':'人工'}.get(m.get('decision_source'),''),
+                                 reasons, '是' if support.get('applied') else '否' if support else ''])
             for f in failures:
                 if not f['relative_dir']:
                     writer.writerow(['','','','batch_failed','','','','RGB' if dataset.input_mode=='rgb' else '红外',
-                                     '','','',f['error'],f.get('at',''),'批次异常','否（仅失败记录）' if output else '',''])
+                                     '','','',f['error'],f.get('at',''),'批次异常','否（仅失败记录）' if output else '','','','',''])
             return ('\ufeff'+result.getvalue()).encode('utf-8')

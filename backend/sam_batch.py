@@ -9,7 +9,8 @@ from .core import (Image, np, atomic_bytes, atomic_json, discover, input_fingerp
                   mask_stats, overlay, png_bytes, read_frame, stamp, validate_output, auto_segment,
                   read_input, input_mode, rgb_seed, cv2)
 from .sam_backend import SAMPredictor, default_prompts, REPO_DIR
-from .geometry import prepare_frame, write_geometry
+from .geometry import prepare_frame, profiles, write_geometry
+from .auto_review import quality_score, refine_stereo_ir, screen_mask
 
 
 def infer_with_seed(model, gray, old, key):
@@ -28,7 +29,37 @@ def infer_with_seed(model, gray, old, key):
     return mask,info,attempts
 
 
-def segment_frame(row, output, model, baseline=None, mode='infrared'):
+def _stereo_rgb_candidate(row, model, mask, depth, geometry):
+    source = row['source_dir']
+    try:
+        rgb, _, rgb_geometry, rgb_valid = prepare_frame(source, 'rgb')
+        _, _, _, calibration = profiles(source, 'infrared')
+        if calibration['selected_capture'].get('infrared_same_frameset') is not True:
+            raise ValueError('红外与彩色没有可确认的同组采集')
+        hashes = input_fingerprint(source, 'rgb')
+        try:
+            seed = rgb_seed(rgb)
+        except (ValueError, cv2.error):
+            seed = np.zeros(rgb.shape[:2], np.uint8)
+        key = 'rgb:' + str(Path(source).resolve()) + ':' + rgb_geometry['geometry_id']
+        rgb_mask, rgb_info, _ = infer_with_seed(model, rgb, seed, key=key)
+        rgb_mask = rgb_mask.copy()
+        rgb_mask[~rgb_valid] = 0
+        score = quality_score(rgb_info)
+        if score is None or score < .90 or not .06 <= float((rgb_mask > 0).mean()) <= .55:
+            raise ValueError('辅助 RGB 掩码的质量或面积不足')
+        candidate, support = refine_stereo_ir(mask, depth, geometry, rgb_geometry,
+                                              calibration['actual_profile_extrinsics']['depth_to_color'],
+                                              rgb_mask, rgb_valid)
+        if hashes != input_fingerprint(source, 'rgb'):
+            raise ValueError('推理期间辅助 RGB 来源文件发生变化')
+        support.update(rgb_quality=score, geometry_id=rgb_geometry['geometry_id'], source_sha256=hashes)
+        return candidate, support
+    except (ValueError, OSError, KeyError, TypeError, EOFError, RuntimeError, cv2.error) as exc:
+        return mask, {'applied': False, 'error': 'RGB 辅助修正不可用：' + str(exc)}
+
+
+def segment_frame(row, output, model, baseline=None, mode='infrared', automatic=False):
     """Run one capture directly from raw data; no earlier result folder required."""
     mode=input_mode(mode)
     gray,depth,geometry,valid=prepare_frame(row['source_dir'],mode)
@@ -53,6 +84,10 @@ def segment_frame(row, output, model, baseline=None, mode='infrared'):
     info['input_mode']=mode
     info['geometry_version']=geometry['version']
     mask=mask.copy();mask[~valid]=0
+    support = None
+    initial_mask = mask
+    if automatic and mode == 'infrared' and row.get('camera_type') == 'stereo':
+        mask, support = _stereo_rgb_candidate(row, model, mask, depth, geometry)
     if not mask.any():
         raise ValueError('模型返回空掩码，请在工作台中手动点选目标')
     if hashes!=input_fingerprint(row['source_dir'],mode):
@@ -65,8 +100,15 @@ def segment_frame(row, output, model, baseline=None, mode='infrared'):
           'depth_file':'depth_aligned_to_color_mm.npy' if mode=='rgb' and depth is not None else ('depth_mm.npy' if mode=='infrared' else None),
           'mask_definition':'可见目标猪体初稿；用于躯干测量前需人工统一头耳尾腿范围',
           'prompt_source':seed_source+'；单点极小结果用宽松框重试，非人工真值'}
+    if automatic:
+        review = screen_mask(mask, meta['stats'], geometry, info, row.get('camera_type'), support)
+        meta.update(automatic_review=review, decision=review['decision'], decision_source='automatic',
+                    decision_at=stamp())
+        if support and support['applied']:
+            meta['method'] = 'sam2.1_stereo_rgb_supported'
+            atomic_bytes(dest/'trunk_mask_before_refinement.png', png_bytes(initial_mask))
     for name,array in [('color_display.png' if mode=='rgb' else 'infrared_display.png',gray),('trunk_mask_draft.png',mask),
-                       ('pig_mask_sam2_raw.png',model.last_raw_mask),('overlay_draft.png',overlay(gray,mask))]:
+                       ('pig_mask_sam2_raw.png',attempts[-1]['raw']),('overlay_draft.png',overlay(gray,mask))]:
         atomic_bytes(dest/name,png_bytes(array))
     write_geometry(dest,geometry,valid)
     for i,a in enumerate(attempts,1):

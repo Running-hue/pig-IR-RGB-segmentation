@@ -14,7 +14,7 @@
 <label>成果保存到<div class="folderField"><input id="batchParent" placeholder="选择成果存放位置"><button id="chooseParent">选择文件夹</button></div></label>
 <label>分割输入<select id="batchInputMode"><option value="infrared">红外图分割（原始深度坐标）</option><option value="rgb">RGB 图像分割（匹配对齐深度）</option></select><small id="inputModeHint">使用红外图生成掩码，复核时显示红外底图。</small></label>
 <label>新建成果文件夹名<input id="batchName" placeholder="例如：itof_SAM2_本次分割"></label>
-<div class="hint">模型：SAM 2.1 Base Plus<br>自动初稿需要复核头耳尾腿、遮挡和出画位置。</div>
+<label class="hint"><span><input type="checkbox" id="batchAutomatic" checked> 分割后自动筛选</span><small id="automaticHint">自动保留通过质量检查的掩码，待定和淘汰原因会写入 CSV。</small></label>
 <div class="flowActions"><button id="scanSource">检查数据</button><button id="startBatch" class="primary">开始分割</button><span id="scanResult" class="muted"></span><button id="flowClose" hidden>返回复核</button></div>
 </div></div>
 <div id="openResultsForm" hidden><h2>打开已有分割成果</h2><small>选择含有 dataset.json 的成果根目录。筛选记录、修正和确认状态随该目录保存。</small>

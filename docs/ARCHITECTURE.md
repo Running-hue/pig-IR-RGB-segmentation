@@ -1,6 +1,6 @@
 # 项目架构
 
-更新于 2026-11-27（北京时间）。
+更新于 2026-11-30（北京时间）。
 
 工作台由本机 Python HTTP 服务和浏览器页面组成。根目录的 `app.py` 是启动入口，Mac 与 Windows 的双击启动器都调用它。Python 服务监听 `127.0.0.1`，从 `frontend/` 提供页面与静态文件，并处理浏览器发来的任务、预览、复核和导出请求。
 
@@ -13,6 +13,7 @@ flowchart LR
     DS --> G[几何校验 geometry.py]
     B --> G
     G -->|读取| RAW[(原始采集目录)]
+    B --> Q[掩码修正和质量检查 auto_review.py]
     B --> SAM[SAM 2.1 推理 sam_backend.py]
     DS -->|点和框提示| SAM
     SAM -->|读取| MODEL[(.models)]

@@ -11,7 +11,7 @@ let batchInputInitialized=false;
 
 function flowMessage(text,error=false){$('flowMessage').textContent=text;$('flowMessage').style.color=error?'#ffb0aa':'#a9d8c6'}
 function jobRunning(job){return job&&['running','stopping'].includes(job.status)}
-function setFlowBusy(value){flowBusy=value;for(const id of ['batchInputMode','startBatch','scanSource','loadResults','newBatch','openResults','reviewCurrent','exportOpen','chooseSource','chooseParent','chooseResults','chooseRelocated'])$(id).disabled=value||state.jobActive||state.exportActive||directorySelecting}
+function setFlowBusy(value){flowBusy=value;for(const id of ['batchInputMode','batchAutomatic','startBatch','scanSource','loadResults','newBatch','openResults','reviewCurrent','exportOpen','chooseSource','chooseParent','chooseResults','chooseRelocated'])$(id).disabled=value||state.jobActive||state.exportActive||directorySelecting}
 function setMode(mode){
   if(state.busy||flowBusy||state.exportActive||directorySelecting)return;
   if(state.jobActive&&mode!=='review'){message('请等待分割完成，或先停止当前任务。',true);return}
@@ -26,6 +26,9 @@ function setMode(mode){
 }
 function newFolderName(){const d=new Date();const pad=n=>String(n).padStart(2,'0');return 'itof_SAM2_'+($('batchInputMode').value==='rgb'?'RGB_':'IR_')+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+'_'+pad(d.getHours())+pad(d.getMinutes())+pad(d.getSeconds())}
 function batchInputHint(){
+  const automatic=$('batchAutomatic').checked;
+  $('startBatch').textContent=automatic?'开始分割与筛选':'开始分割';
+  $('automaticHint').textContent=automatic?'通过质量检查的掩码可直接导出，异常原因会写入 CSV。':'本批只生成分割初稿，之后可人工筛选。';
   const rgb=$('batchInputMode').value==='rgb';
   $('inputModeHint').textContent=rgb?'按 reconstruction.json 将 RGB 校正到保存的对齐深度网格，分割与复核共用该坐标。':'保留红外／原始深度网格；点云使用实际深度内参与畸变模型。';
 }
@@ -54,7 +57,7 @@ async function adoptWorkspace(data,{loadFirst=true}={}){
   if(!$('exportParent').value)$('exportParent').value=data.last_export_parent||data.last_parent||'';
   if(!$('batchSource').value)$('batchSource').value=data.last_source||data.source||'';
   if(!$('batchParent').value)$('batchParent').value=data.last_parent||'';
-  if(!batchInputInitialized){$('batchInputMode').value=data.last_input_mode||'infrared';batchInputHint();$('batchName').value=newFolderName();batchInputInitialized=true}
+  if(!batchInputInitialized){$('batchInputMode').value=data.last_input_mode||'infrared';$('batchAutomatic').checked=data.last_automatic!==false;batchInputHint();$('batchName').value=newFolderName();batchInputInitialized=true}
   if(!$('resultFolder').value)$('resultFolder').value=data.output||'';
   showJob(data.job);
   showExportJob(data.export_job);
@@ -76,7 +79,8 @@ function showJob(job){
   $('jobPanel').hidden=!job||completedCleanly||(!!workspaceData?.output&&['completed','stopped','interrupted'].includes(job.status));
   if(job){
     const label={running:'正在分割',stopping:'正在停止',completed:'分割完成',stopped:'已停止',failed:'任务失败',interrupted:'任务中断'}[job.status]||job.status;
-    $('jobText').textContent=`${label} · ${job.done} / ${job.total} · 成功 ${job.success} · 失败 ${job.failed}　${job.current||''}`;
+    const summary=job.screening?` · 自动保留 ${job.screening.keep} · 待定 ${job.screening.unsure} · 淘汰 ${job.screening.reject}`:'';
+    $('jobText').textContent=`${label} · ${job.done} / ${job.total} · 成功 ${job.success} · 失败 ${job.failed}${summary}　${job.current||''}`;
     $('jobProgress').max=Math.max(1,job.total);$('jobProgress').value=job.done;
     $('stopBatch').hidden=!state.jobActive;$('stopBatch').disabled=job.status==='stopping';
     $('enterReview').hidden=state.jobActive;
@@ -138,6 +142,7 @@ $('openResults').onclick=()=>setMode('open');
 $('reviewCurrent').onclick=()=>setMode('review');
 $('flowClose').onclick=()=>setMode('review');$('flowOpenResults').onclick=()=>setMode('review');
 $('batchSource').oninput=()=>{$('scanResult').textContent=''};
+$('batchAutomatic').onchange=batchInputHint;
 $('batchInputMode').onchange=()=>{$('scanResult').textContent='';batchInputHint();if(!$('batchName').value||/^itof_SAM2_(IR_|RGB_)?\d{8}_\d{6}$/.test($('batchName').value))$('batchName').value=newFolderName()};
 $('scanSource').onclick=async()=>{
   setFlowBusy(true);flowMessage('正在检查数据目录…');
@@ -148,7 +153,7 @@ $('startBatch').onclick=async()=>{
   if(state.busy||!allowDirectoryChange())return;
   setFlowBusy(true);flowMessage('正在准备分割任务…');
   try{
-    const d=await api('/api/batch/start',{source:$('batchSource').value,parent:$('batchParent').value,name:$('batchName').value,input_mode:$('batchInputMode').value});
+    const d=await api('/api/batch/start',{source:$('batchSource').value,parent:$('batchParent').value,name:$('batchName').value,input_mode:$('batchInputMode').value,automatic:$('batchAutomatic').checked});
     state.dirty=false;await adoptWorkspace(d);$('resultFolder').value=d.output;
     $('workflow').hidden=true;$('batchName').value=newFolderName();
   }catch(e){flowMessage(e.message,true)}finally{setFlowBusy(false)}
@@ -170,7 +175,7 @@ async function decideResult(decision){
   controls(true);
   try{
     const meta=await api('/api/decide',{id:state.current.id,revision:state.meta.revision||0,decision,notes:$('notes').value,head_side:$('head').value});
-    state.meta={...state.meta,...meta};Object.assign(state.current,{decision:meta.decision,revision:meta.revision});
+    state.meta={...state.meta,...meta};Object.assign(state.current,{decision:meta.decision,decision_source:meta.decision_source,revision:meta.revision});
     state.dirty=state.maskDirty||state.points.length>0;
     $('title').textContent='耳标 '+state.current.pig_id+(state.dirty?' · 有未保存修改':'');
     readStats(state.meta);renderList();message('复核已记录：'+decisionNames[decision]+'，头侧方向和备注已保存。'+(state.meta.status==='failed'?'仍保留分割失败状态和原因。':'')+(state.dirty?'画布修改仍需点击“保存修正”。':''));
@@ -181,7 +186,7 @@ async function pollJob(){
   if(polling)return;polling=true;
   try{
     const d=await api('/api/job');const wasActive=state.jobActive;showJob(d.job);showExportJob(d.export_job);
-    if(wasActive&&!state.jobActive){await adoptWorkspace(await api('/api/captures'));$('workflow').hidden=true;message('任务已结束。请复核分割边界，并记录保留、淘汰或待定。')}
+    if(wasActive&&!state.jobActive){await adoptWorkspace(await api('/api/captures'));$('workflow').hidden=true;message(d.job?.screening?'分割与筛选已结束。可以导出保留成果，或查看待定与淘汰原因。':'任务已结束。请复核分割边界，并记录保留、淘汰或待定。')}
   }catch(e){if(currentJob)$('jobText').textContent='暂时无法连接本机服务；恢复后自动更新。'+e.message}
   finally{polling=false}
 }

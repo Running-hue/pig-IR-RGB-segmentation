@@ -14,6 +14,10 @@ IR_VERSION = 'infrared-depth-native-v1'
 COEFFICIENTS = ('k1','k2','p1','p2','k3','k4','k5','k6')
 
 
+class ImageProfileMismatch(ValueError):
+    """The saved image cannot be used with the recorded camera coordinates."""
+
+
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -182,7 +186,7 @@ def prepare_frame(folder,mode='infrared',version=None):
         geometry=calibration_metadata(folder,mode)
         source=geometry['source_profile'];target=geometry['depth_profile']
         if camera(source)[2]!=(image.shape[1],image.shape[0]):
-            raise ValueError('原始 RGB 尺寸与实际彩色流 profile 不符')
+            raise ImageProfileMismatch('原始 RGB 尺寸与实际彩色流 profile 不符')
         if geometry['image_transform']=='identity_profile_match':
             valid=np.ones(image.shape[:2],bool)
         else:

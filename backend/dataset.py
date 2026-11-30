@@ -12,8 +12,9 @@ from .core import (Image, np, atomic_bytes, atomic_json, discover, input_fingerp
                    mask_stats, overlay, png_bytes, read_frame, stamp, validate_output,
                    write_draft, input_mode)
 from .geometry import (prepare_frame, write_geometry, validate_mask_region, RGB_VERSION, RGB_LEGACY,
-                       unverified_geometry)
+                       unverified_geometry, ImageProfileMismatch)
 from .records import load_failures, SUCCESS
+from .auto_review import VERSION as AUTO_REVIEW_VERSION
 
 
 class Dataset:
@@ -21,6 +22,7 @@ class Dataset:
         self.source, self.output = validate_output(source, output)
         manifest=self.output/'dataset.json'
         saved=json.loads(manifest.read_text()) if manifest.is_file() else {}
+        self.automatic = saved.get('automatic_review') == AUTO_REVIEW_VERSION
         self.input_mode=input_mode(saved.get('input_mode','infrared') if mode is None else mode)
         self.geometry_version=saved.get('geometry_version',RGB_LEGACY if self.input_mode=='rgb' else None)
         if self.input_mode=='rgb' and self.geometry_version not in {RGB_VERSION,RGB_LEGACY}:
@@ -46,13 +48,17 @@ class Dataset:
             row=next((r for r in self.rows if r['relative_dir']==item['relative_dir']),None)
             meta=self.metadata(row) if row else item
             resolved=meta.get('status') in SUCCESS if row else item.get('failure_status')=='resolved'
-            review={k:meta[k] for k in ['decision','notes','head_side','decision_at','revision'] if k in meta}
+            review={k:meta[k] for k in ['decision','notes','head_side','decision_at','revision','decision_source','automatic_review'] if k in meta}
             records.append({**item,**review,'failure_status':'resolved' if resolved else 'failed'})
         return records
 
     def record_failure(self,row,error,stage='segmentation'):
         records=self.failure_records()
         records.append({**row,'error':str(error),'stage':stage,'at':stamp(),'failure_status':'failed'})
+        if self.automatic:
+            decision = 'reject' if stage == 'segmentation' and isinstance(error, ImageProfileMismatch) else 'unsure'
+            records[-1].update(decision=decision, decision_source='automatic', automatic_review={
+                'version': AUTO_REVIEW_VERSION, 'decision': decision, 'reasons': [str(error)]})
         atomic_json(self.output/'segmentation_failures.json',{'schema_version':1,'records':records})
 
     def frame_input(self,row):
@@ -110,7 +116,9 @@ class Dataset:
                 raise ValueError('帧的分割输入与成果目录模式不一致，请核查成果文件')
             return {**meta,**row,'input_mode':self.input_mode}
         failures=[f for f in self.failures() if f['relative_dir']==row['relative_dir']]
-        return {**row, 'input_mode':self.input_mode,'status': 'failed' if failures else 'pending',
+        latest = failures[-1] if failures else {}
+        review = {k: latest[k] for k in ('decision', 'decision_source', 'automatic_review') if k in latest}
+        return {**row, **review, 'input_mode':self.input_mode,'status': 'failed' if failures else 'pending',
                 'segmentation_error':failures[-1]['error'] if failures else '',
                 'reviewed': False, 'revision': 0, 'stats': {}}
 
@@ -120,14 +128,14 @@ class Dataset:
             for r in self.rows:
                 meta = self.metadata(r)
                 rows.append({**r, **{k:meta.get(k) for k in ['status','reviewed','revision']},
-                             'decision':meta.get('decision','pending'),'segmentation_error':meta.get('segmentation_error','')})
+                             'decision':meta.get('decision','pending'),'decision_source':meta.get('decision_source'),'segmentation_error':meta.get('segmentation_error','')})
         from .sam_backend import ready
         dataset_file = self.output/'dataset.json'
         backend = json.loads(dataset_file.read_text()).get('backend','grabcut') if dataset_file.exists() else 'grabcut'
         return {'source': str(self.source), 'output': str(self.output), 'frames': rows,
                 'dataset_id':self.dataset_id,'input_mode':self.input_mode,'geometry_version':self.geometry_version,
                 'geometry_legacy':self.input_mode=='rgb' and self.geometry_version==RGB_LEGACY,
-                'backend':backend, 'sam_ready':ready(),
+                'backend':backend, 'automatic':self.automatic, 'sam_ready':ready(),
                 'pigs': len({r['pig_id'] for r in rows}),'failures':self.failure_records()}
 
     def detail(self, frame_id):
@@ -197,6 +205,8 @@ class Dataset:
                 raise ValueError('传统初稿仅支持红外；RGB 请使用 SAM 或手工勾画')
             row = self.row(frame_id)
             meta = self.metadata(row)
+            if self.automatic:
+                raise ValueError('自动筛选成果请使用 SAM 或手工修正，避免覆盖当前掩码和筛选记录')
             if meta['status'] in {'corrected', 'reviewed'}:
                 raise ValueError('已有人工修正；请使用“恢复自动初稿”在画布中比较，避免覆盖进度')
             return write_draft(row, self.output)
@@ -279,6 +289,10 @@ class Dataset:
                     'stats': mask_stats(mask, depth),
                     'initial_method': old.get('initial_method', old.get('method', 'manual')),
                     'method': 'manual_correction'}
+            if meta.get('automatic_review'):
+                meta['automatic_review'] = {**meta['automatic_review'], 'superseded': True, 'mask_file': None}
+                if old.get('decision_source') == 'automatic':
+                    meta.update(decision='pending', decision_source=None, decision_at=None)
             if prediction:
                 meta['last_sam_prediction'] = prediction['info']
                 meta['method'] = 'sam2_assisted_manual_correction'
@@ -323,7 +337,7 @@ class Dataset:
             direction=payload.get('head_side',old.get('head_side','unknown'))
             if direction not in {'left','right','up','down','unknown'}:
                 raise ValueError('头侧方向无效')
-            meta={**old,'decision':decision,'notes':note,'revision':old.get('revision',0)+1,
+            meta={**old,'decision':decision,'decision_source':'manual','notes':note,'revision':old.get('revision',0)+1,
                   'head_side':direction,'decision_at':stamp()}
             history=list(old.get('decision_history',[]))
             history.append({'at':meta['decision_at'],'decision':decision,'notes':note,'head_side':direction})

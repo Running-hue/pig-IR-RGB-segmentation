@@ -16,12 +16,14 @@ function renderList(){
   for(const r of rows){
     const b=document.createElement('button');b.className='frame'+(r.id===state.current?.id?' current':'');b.dataset.id=r.id;
     const line=document.createElement('span');line.className='line';const label=document.createElement('span');label.textContent='耳标 '+r.pig_id;
-    const status=document.createElement('span');status.textContent=(r.decision&&r.decision!=='pending'?decisionNames[r.decision]+' · ':'')+(names[r.status]||'未生成');status.className='pill '+r.status;line.append(label,status);
+    const status=document.createElement('span');status.textContent=(r.decision&&r.decision!=='pending'?(r.decision_source==='automatic'?'自动':'')+decisionNames[r.decision]+' · ':'')+(names[r.status]||'未生成');status.className='pill '+r.status;line.append(label,status);
     const sub=document.createElement('small');sub.className='frameSub';const badge=document.createElement('span');badge.className='cameraBadge '+(r.camera_type||'unknown');badge.textContent=cameraLabel(r);badge.title=r.camera_name||'按采集目录识别';const time=document.createElement('span');time.className='captureTime';time.textContent=r.capture_id;time.title=r.capture_id;sub.append(badge,time);b.append(line,sub);b.onclick=()=>openFrame(r);frag.append(b);
   }
   $('list').replaceChildren(frag);
   const reviewed=state.rows.filter(r=>r.reviewed).length,kept=state.rows.filter(r=>r.decision==='keep').length,generated=state.rows.filter(r=>['draft','corrected','reviewed'].includes(r.status)).length,failed=state.rows.filter(r=>r.status==='failed').length,total=state.rows.length;
-  $('counts').textContent=`${new Set(state.rows.map(r=>r.pig_id)).size} 头猪 · ${total} 次采集\n保留 ${kept} · 掩码已确认 ${reviewed}`;
+  const automatic=state.rows.filter(r=>r.decision_source==='automatic');
+  const automaticCounts=automatic.length?` · 自动保留 ${automatic.filter(r=>r.decision==='keep').length} · 待定 ${automatic.filter(r=>r.decision==='unsure').length} · 淘汰 ${automatic.filter(r=>r.decision==='reject').length}`:'';
+  $('counts').textContent=`${new Set(state.rows.map(r=>r.pig_id)).size} 头猪 · ${total} 次采集\n保留 ${kept} · 掩码已确认 ${reviewed}${automaticCounts}`;
   for(const button of document.querySelectorAll('[data-camera]')){const kind=button.dataset.camera,count=kind==='all'?total:state.rows.filter(r=>(r.camera_type||'unknown')===kind).length;button.textContent=(kind==='all'?'全部':{itof:'iToF',stereo:'双目',unknown:'未识别'}[kind])+' '+count;button.hidden=kind==='unknown'&&!count;button.classList.toggle('active',state.cameraFilter===kind)}
   $('segProgressText').textContent=`${generated+failed} / ${total}`;$('segProgress').max=Math.max(1,total);$('segProgress').value=generated+failed;
   $('segProgressDetail').textContent=`已生成 ${generated} · 失败 ${failed} · 待处理 ${total-generated-failed}`;
@@ -45,12 +47,14 @@ function readStats(meta){
     name.textContent=label;text.textContent=value;item.append(name,text);frag.append(item);
   }
   $('stats').replaceChildren(frag);
-  const warnings=[...new Set([...(s.warnings||[]),...(meta.segmentation_error?['分割失败：'+meta.segmentation_error]:[]),...(meta.review_error?['底图准备失败：'+meta.review_error]:[])])],locked=state.busy||state.jobActive||state.exportActive;
+  const automaticReasons=meta.decision_source==='automatic' && meta.decision!=='keep'?meta.automatic_review?.reasons||[]:[];
+  const warnings=[...new Set([...automaticReasons,...(s.warnings||[]),...(meta.segmentation_error?['分割失败：'+meta.segmentation_error]:[]),...(meta.review_error?['底图准备失败：'+meta.review_error]:[])])],locked=state.busy||state.jobActive||state.exportActive;
   $('warn').textContent=warnings.join('；');$('warningDetails').hidden=!warnings.length;
   $('warningSummary').textContent=`复核提醒（${warnings.length} 项）`;
   $('generate').disabled=locked||meta.status==='reviewed'||meta.status==='corrected';
   $('restore').disabled=locked||!meta.draft_available;
-  $('decisionState').textContent=decisionNames[meta.decision||'pending'];
+  $('decisionState').textContent=(meta.decision_source==='automatic'?'自动筛选 · ':'')+decisionNames[meta.decision||'pending'];
+  $('decisionState').title=meta.decision_source==='automatic'?(meta.automatic_review?.reasons||[]).join('；'):'';
   for(const [id,value]of [['keepResult','keep'],['rejectResult','reject'],['unsureResult','unsure']]){
     $(id).classList.toggle('selected',meta.decision===value);$(id).disabled=locked||!['draft','corrected','reviewed','failed'].includes(meta.status);
   }
@@ -151,7 +155,7 @@ async function save(reviewed){
   let saved=false;controls(true);
   try{
     const meta=await api('/api/save',{id:state.current.id,revision:state.meta.revision||0,mask:binaryPNG(),reviewed,head_side:$('head').value,notes:$('notes').value,sam_prediction_id:state.samPredictionId});
-    state.meta={...state.meta,...meta};Object.assign(state.current,{status:meta.status,reviewed:meta.reviewed,revision:meta.revision,segmentation_error:''});state.dirty=false;state.maskDirty=false;
+    state.meta={...state.meta,...meta};Object.assign(state.current,{status:meta.status,reviewed:meta.reviewed,revision:meta.revision,decision:meta.decision,decision_source:meta.decision_source,segmentation_error:''});state.dirty=false;state.maskDirty=false;
     if(workspaceData)for(const f of workspaceData.failures||[])if(f.relative_dir===state.current.relative_dir)f.failure_status='resolved';
     $('title').textContent='耳标 '+state.current.pig_id;readStats(state.meta);renderList();render();saved=true;
     message(reviewed?'已确认合格，已保存 trunk_mask.png 和叠加预览。':'修正进度已保存，尚未标记为合格。');
