@@ -8,8 +8,9 @@ import io
 import json
 from pathlib import Path
 import secrets
+import socket
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
@@ -19,7 +20,17 @@ from core import (Image, np, atomic_bytes, atomic_json, discover, input_fingerpr
 
 APP_DIR = Path(__file__).resolve().parent
 
-from geometry import (prepare_frame, write_geometry, validate_mask_region, RGB_VERSION, RGB_LEGACY)
+from geometry import (prepare_frame, write_geometry, validate_mask_region, RGB_VERSION, RGB_LEGACY, unverified_geometry)
+
+
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    def server_bind(self):
+        # On Windows SO_REUSEADDR can let an old and a new process share the
+        # editor port. Bind exclusively so every request reaches this instance.
+        if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+            self.allow_reuse_address=False
+            self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        super().server_bind()
 
 
 class Dataset:
@@ -37,9 +48,47 @@ class Dataset:
         self.lock = threading.RLock()
         self.sam = None
         self.sam_predictions = {}
+        self._failure_cache = (None, {})
 
     def frame_input(self,row):
         return prepare_frame(row['source_dir'],self.input_mode,self.geometry_version)
+
+    def failure_records(self):
+        paths=[self.output/name for name in ['dataset.json','summary.json','batch_job.json']]
+        signature=tuple((p.stat().st_mtime_ns,p.stat().st_size) if p.is_file() else None for p in paths)
+        if self._failure_cache[0]!=signature:
+            records={}
+            for path in paths:
+                if not path.is_file():continue
+                report=json.loads(path.read_text(encoding='utf-8'))
+                entries=report.get('segmentation_failures' if path.name=='dataset.json' else 'errors',[])
+                if not isinstance(entries,list) or any(not isinstance(entry,dict) for entry in entries):
+                    raise ValueError('成果中的分割失败记录格式不正确')
+                for entry in entries:
+                    rel=entry.get('relative_dir')
+                    if not isinstance(rel,str):raise ValueError('分割失败记录包含无效的采集相对路径')
+                    if rel:records[rel]={**records.get(rel,{}),**entry}
+            self._failure_cache=(signature,records)
+        return self._failure_cache[1]
+
+    def review_input(self,row):
+        """Preview failed RGB sources without guessing their calibrated coordinates."""
+        try:
+            return self.frame_input(row)
+        except (ValueError,OSError) as exc:
+            meta=self.metadata(row)
+            if self.input_mode!='rgb' or meta['status'] not in {'pending','failed'}:
+                raise
+            # An existing mask must never be silently overlaid in another pixel grid.
+            if any((self.dest(row)/name).exists() for name in ['trunk_mask.png','trunk_mask_working.png','trunk_mask_draft.png']):
+                raise
+            with Image.open(Path(row['source_dir'])/'color.png') as im:
+                image=np.asarray(im.convert('RGB')).copy()
+            reason=str(exc)
+            geometry=unverified_geometry('rgb',image.shape[:2],reason)
+            geometry.update(version='rgb-original-review-v1',review_only=True,
+                            image_transform='identity_original_rgb',review_error=reason)
+            return image,None,geometry,np.ones(image.shape[:2],bool)
 
     def editable_geometry(self):
         if self.input_mode=='rgb' and self.geometry_version==RGB_LEGACY:
@@ -63,7 +112,11 @@ class Dataset:
             if input_mode(meta.get('input_mode','infrared'))!=self.input_mode:
                 raise ValueError('帧的分割输入与成果目录模式不一致，请核查成果文件')
             return {**meta,'input_mode':self.input_mode}
-        return {**row, 'input_mode':self.input_mode,'status': 'pending', 'reviewed': False, 'revision': 0, 'stats': {}}
+        failure=self.failure_records().get(row['relative_dir'])
+        return {**(failure or {}),**row,'input_mode':self.input_mode,
+                'status':'failed' if failure else 'pending','reviewed':False,
+                'revision':(failure or {}).get('revision',0),
+                'segmentation_error':(failure or {}).get('error',''),'stats':{}}
 
     def listing(self):
         with self.lock:
@@ -85,11 +138,20 @@ class Dataset:
         with self.lock:
             row = self.row(frame_id)
             meta = self.metadata(row)
-            gray, depth, geometry, valid = self.frame_input(row)
+            gray, depth, geometry, valid = self.review_input(row)
+            review_only=geometry.get('review_only',False)
+            if meta['status']=='failed' and meta.get('segmentation_error'):
+                meta={**meta,'stats':{**meta.get('stats',{}),'warnings':list(dict.fromkeys([
+                    *meta.get('stats',{}).get('warnings',[]),meta['segmentation_error']]))}}
+            if review_only:
+                meta={**meta,'status':'failed','segmentation_error':meta.get('segmentation_error') or geometry['review_error'],
+                      'stats':{**meta.get('stats',{}),'valid_depth_ratio':None,
+                               'warnings':list(dict.fromkeys([*meta.get('stats',{}).get('warnings',[]),*geometry['warnings']]))}}
             if self.input_mode=='rgb' and self.geometry_version==RGB_LEGACY:
                 meta={**meta,'stats':{**meta.get('stats',{}),'valid_depth_ratio':None}}
             return {**meta, 'revision': meta.get('revision', 0),
                     'geometry':geometry,'geometry_legacy':self.input_mode=='rgb' and self.geometry_version==RGB_LEGACY,
+                    'geometry_review_only':review_only,
                     'width': gray.shape[1], 'height': gray.shape[0],
                     'reference_available':(Path(row['source_dir'])/('infrared.png' if self.input_mode=='rgb' else 'color.png')).is_file(),
                     'depth_available':depth is not None}
@@ -98,7 +160,7 @@ class Dataset:
         row = self.row(frame_id)
         dest = self.dest(row)
         if kind == 'base':
-            return png_bytes(self.frame_input(row)[0])
+            return png_bytes(self.review_input(row)[0])
         if kind == 'reference':
             if self.input_mode == 'rgb':
                 with Image.open(Path(row['source_dir'])/'infrared.png') as im:
@@ -127,7 +189,7 @@ class Dataset:
             name = 'trunk_mask_working.png' if meta.get('status') in {'corrected','reviewed'} else 'trunk_mask_draft.png'
             path = dest/name
             if not path.exists():
-                gray, _, _, _ = self.frame_input(row)
+                gray, _, _, _ = self.review_input(row)
                 return png_bytes(np.zeros(gray.shape[:2], np.uint8))
             with Image.open(path) as im:
                 image,_,_,_=self.frame_input(row)
@@ -210,6 +272,11 @@ class Dataset:
                 raise ValueError('头侧方向无效')
             if reviewed and direction == 'unknown':
                 raise ValueError('确认合格前，请记录图中的头侧方向')
+            decision = payload.get('decision')
+            if decision is not None and decision not in {'keep','reject','unsure','pending'}:
+                raise ValueError('筛选状态无效')
+            if decision == 'reject' and not str(payload.get('notes','')).strip():
+                raise ValueError('请在备注中填写淘汰原因')
             hashes = input_fingerprint(row['source_dir'],self.input_mode,self.geometry_version)
             if old.get('source_sha256') and old['source_sha256'] != hashes:
                 raise ValueError('原始图像或对应深度文件发生变化，请先核查数据源')
@@ -225,6 +292,11 @@ class Dataset:
                     'stats': mask_stats(mask, depth),
                     'initial_method': old.get('initial_method', old.get('method', 'manual')),
                     'method': 'manual_correction'}
+            if decision is not None:
+                meta['decision'] = decision
+                meta['decision_at'] = stamp()
+                meta['decision_history'] = [*old.get('decision_history', []),
+                    {'at':meta['decision_at'],'decision':decision,'notes':meta['notes']}]
             if prediction:
                 meta['last_sam_prediction'] = prediction['info']
                 meta['method'] = 'sam2_assisted_manual_correction'
@@ -264,9 +336,21 @@ class Dataset:
             note=str(payload.get('notes','')).strip()[:4000]
             if decision=='reject' and not note:
                 raise ValueError('请在备注中填写淘汰原因')
-            if old['status']=='pending':
-                raise ValueError('这张图尚未生成分割，请先完成分割')
-            meta={**old,'decision':decision,'notes':note,'revision':old.get('revision',0)+1,
+            review_geometry=None
+            if old['status'] in {'pending','failed'}:
+                _,_,review_geometry,_=self.review_input(row)
+                if old['status']=='pending' and not review_geometry.get('review_only'):
+                    raise ValueError('这张图尚未生成分割，请先完成分割')
+                old={**old,'status':'failed','reviewed':False}
+                if review_geometry.get('review_only'):
+                    old.update(geometry_review_only=True,review_geometry=review_geometry,
+                               segmentation_error=old.get('segmentation_error') or review_geometry['review_error'],
+                               stats={**old.get('stats',{}),'valid_depth_ratio':None,
+                                      'warnings':list(dict.fromkeys([*old.get('stats',{}).get('warnings',[]),*review_geometry['warnings']]))})
+            direction=payload.get('head_side',old.get('head_side','unknown'))
+            if direction not in {'left','right','up','down','unknown'}:
+                raise ValueError('头侧方向无效')
+            meta={**old,'decision':decision,'notes':note,'head_side':direction,'revision':old.get('revision',0)+1,
                   'decision_at':stamp()}
             history=list(old.get('decision_history',[]))
             history.append({'at':meta['decision_at'],'decision':decision,'notes':note})

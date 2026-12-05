@@ -185,7 +185,10 @@ def prepare_frame(folder,mode='infrared',version=None):
         geometry=calibration_metadata(folder,mode)
         source=geometry['source_profile'];target=geometry['depth_profile']
         if camera(source)[2]!=(image.shape[1],image.shape[0]):
-            raise ValueError('原始 RGB 尺寸与实际彩色流 profile 不符')
+            actual=(image.shape[1],image.shape[0]);recorded=camera(source)[2]
+            reason=f'原始 RGB 尺寸与实际彩色流 profile 不符：文件 {actual[0]}×{actual[1]}，采集记录 {recorded[0]}×{recorded[1]}'
+            if actual==recorded[::-1]:reason+='；宽高互换且旋转方式未记录，不能推断旋转方向'
+            raise ValueError(reason)
         if geometry['image_transform']=='identity_profile_match':
             valid=np.ones(image.shape[:2],bool)
         else:

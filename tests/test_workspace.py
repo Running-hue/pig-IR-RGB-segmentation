@@ -46,6 +46,17 @@ class BrowserWorkflowTests(unittest.TestCase):
                                        'frames':discover(self.source) if rows is None else rows})
         return path
 
+    def test_workbench_port_cannot_be_shared_with_an_older_server(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as StandardServer
+        from app import ThreadingHTTPServer
+        server=ThreadingHTTPServer(('127.0.0.1',0),BaseHTTPRequestHandler)
+        try:
+            with self.assertRaises(OSError):
+                duplicate=StandardServer(server.server_address,BaseHTTPRequestHandler)
+                duplicate.server_close()
+        finally:
+            server.server_close()
+
     def test_empty_startup_and_scan_do_not_write_source(self):
         self.assertEqual(self.manager.listing()['frames'],[])
         self.assertEqual(self.manager.scan(str(self.source))['frames'],1)
@@ -176,6 +187,51 @@ class BrowserWorkflowTests(unittest.TestCase):
                     self.assertEqual(restored.startup_warning,'')
                 finally:
                     self.parent=original_parent
+
+    def test_copied_results_find_sources_under_renamed_sibling_group(self):
+        for recorded in ['/Users/other/output-筛选/11-10筛选结果/筛选_20261119/selected',
+                         r'Z:\other\output-筛选\11-10筛选结果\筛选_20261119\selected']:
+            with self.subTest(recorded=recorded),tempfile.TemporaryDirectory() as tmp:
+                original_parent=self.parent
+                self.parent=Path(tmp)/'output筛选';self.parent.mkdir()
+                try:
+                    result,source=self.moved_result(recorded)
+                    source.parent.parent.rename(self.parent/'11-10图片筛选')
+                    source=self.parent/'11-10图片筛选'/'筛选_20261119'/'selected'
+                    grouping=self.parent/'11-10原始分割';grouping.mkdir()
+                    result=result.rename(grouping/result.name)
+                    before=(result/'dataset.json').read_bytes()
+                    listing=self.manager.open_results(str(result))
+                    self.assertEqual(listing['source'],str(source.resolve()))
+                    self.assertEqual(listing['frames'][0]['id'],'original-frame-id')
+                    self.assertEqual(listing['frames'][0]['source_dir'],str(source/'pig_7'/'capture_1'))
+                    self.assertEqual((result/'dataset.json').read_bytes(),before)
+                    restored=Workspace(self.manager.state_dir)
+                    self.assertEqual(restored.dataset.source,source.resolve())
+                finally:
+                    self.parent=original_parent
+
+    def test_renamed_sibling_sources_must_not_match_only_part_of_manifest(self):
+        result,source=self.moved_result('/Users/other/11-10筛选结果/筛选_20261119/selected')
+        source.parent.parent.rename(self.parent/'11-10图片筛选')
+        data=json.loads((result/'dataset.json').read_text(encoding='utf-8'))
+        data['frames'].append({**data['frames'][0],'id':'missing','relative_dir':'pig_8/missing'})
+        atomic_json(result/'dataset.json',data)
+        with self.assertRaisesRegex(ValueError,'原始目录不存在'):
+            self.manager.open_results(str(result))
+        self.assertIsNone(self.manager.dataset)
+
+    def test_renamed_sibling_sources_still_require_explicit_choice_when_ambiguous(self):
+        import shutil
+        result,source=self.moved_result('/Users/other/11-10筛选结果/筛选_20261119/selected')
+        source.parent.parent.rename(self.parent/'11-10图片筛选')
+        source=self.parent/'11-10图片筛选'/'筛选_20261119'/'selected'
+        shutil.copytree(source,self.parent/'another_group'/'筛选_20261119'/'selected')
+        with self.assertRaisesRegex(ValueError,'多个.*新原始目录'):
+            self.manager.open_results(str(result))
+        self.assertIsNone(self.manager.dataset)
+        listing=self.manager.open_results(str(result),source_override=str(source))
+        self.assertEqual(listing['source'],str(source.resolve()))
 
     def test_copied_results_do_not_guess_between_matching_sources(self):
         import shutil

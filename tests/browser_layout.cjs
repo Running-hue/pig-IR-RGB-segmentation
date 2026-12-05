@@ -36,9 +36,10 @@ const path=require('node:path');
       await page.setViewportSize({width,height});
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       const layout=await page.evaluate(()=>{
-        const side=document.querySelector('.right'),approve=$('approve').getBoundingClientRect();
+        const side=document.querySelector('.right'),approve=$('quickKeepLeft').getBoundingClientRect();
+        const first=$('approve').getBoundingClientRect();
         const preview=$('viewport').getBoundingClientRect(),main=document.querySelector('main').getBoundingClientRect();
-        return {sideHeight:side.clientHeight,sideContent:side.scrollHeight,approveBottom:approve.bottom,
+        return {sideHeight:side.clientHeight,sideContent:side.scrollHeight,approveBottom:approve.bottom,stacked:approve.top>=first.bottom,
           bodyWidth:document.documentElement.scrollWidth,bodyHeight:document.documentElement.scrollHeight,
           width:innerWidth,height:innerHeight,toolsHeight:preview.top-main.top,previewHeight:preview.height};
       });
@@ -47,12 +48,13 @@ const path=require('node:path');
       assert(layout.previewHeight>=height/2,'Preview needs at least half the screen height');
       assert(layout.sideContent<=layout.sideHeight+1,'Right sidebar overflows at '+width+'×'+height);
       assert(layout.approveBottom<=height,'Approval button below viewport');
+      assert(layout.stacked,'Save buttons should occupy separate rows');
       assert(layout.bodyWidth<=width,'Page overflows horizontally');
       assert(layout.bodyHeight<=height,'Page overflows vertically');
-      for(const id of ['keepResult','rejectResult','unsureResult','save','autoNextPig','approve']){
+      for(const id of ['keepResult','rejectResult','unsureResult','save','autoNextPig','approve','quickKeepLeft']){
         const button=page.locator('#'+id);
         if(await button.isEnabled())await button.click({trial:true});
-        else assert(await page.evaluate(()=>state.meta.geometry_legacy),'Unexpected disabled control: '+id);
+        else assert(await page.evaluate(id=>state.meta.geometry_legacy||state.meta.geometry_review_only||(id==='quickKeepLeft'&&!quickKeepLeftAllowed()),id),'Unexpected disabled control: '+id);
       }
       await page.screenshot({path:path.join(artifacts,`layout_${width}x${height}.png`)});
     }

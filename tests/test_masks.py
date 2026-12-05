@@ -41,6 +41,21 @@ class MaskWorkflowTests(unittest.TestCase):
         return {'id': self.row['id'], 'revision': 0, 'reviewed': False, 'head_side': 'left',
                 'mask': 'data:image/png;base64,'+base64.b64encode(png_bytes(mask)).decode(), **kw}
 
+    def test_keep_and_approve_share_one_saved_revision(self):
+        saved = self.dataset.save(self.payload(reviewed=True, decision='keep', notes='边界已修正'))
+        self.assertEqual((saved['head_side'], saved['decision'], saved['reviewed'], saved['revision']),
+                         ('left', 'keep', True, 1))
+        self.assertEqual(saved['decision_history'][-1]['decision'], 'keep')
+        self.assertEqual(saved['notes'], '边界已修正')
+        revision = json.loads((self.dest/'revisions/00001/segmentation.json').read_text(encoding='utf-8'))
+        self.assertEqual(revision, saved)
+        with self.assertRaises(ValueError):
+            self.dataset.save(self.payload(revision=1, reviewed=True, decision='keep', mask=np.zeros_like(self.mask)))
+        self.assertEqual(self.dataset.metadata(self.row)['revision'], 1)
+        updated = self.dataset.save(self.payload(revision=1, reviewed=True))
+        self.assertEqual(updated['decision'], 'keep')
+        self.assertEqual(updated['decision_history'], saved['decision_history'])
+
     def test_draft_is_binary_aligned_and_not_approved(self):
         meta = write_draft(self.row, self.output)
         result = np.asarray(Image.open(self.dest/'trunk_mask_draft.png'))

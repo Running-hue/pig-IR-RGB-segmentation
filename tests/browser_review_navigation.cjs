@@ -29,12 +29,17 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||path.join(os.homedir(),'
         return route.fulfill({json:meta(frames.find(row=>row.id===id))});
       }
       if(url.pathname==='/api/image')return route.fulfill({contentType:'image/png',body:png});
+      if(url.pathname==='/api/decide'){
+        const payload=request.postDataJSON(),row=frames.find(row=>row.id===payload.id);
+        Object.assign(row,{decision:payload.decision,revision:row.revision+1,head_side:payload.head_side,notes:payload.notes});
+        return route.fulfill({json:meta(row)});
+      }
       if(url.pathname==='/api/save'){
         const payload=request.postDataJSON();attempts.push(payload);
         if(holdSave)await new Promise(resolve=>{releaseSave=resolve;notifyPendingSave()});
         if(saveError)return route.fulfill({status:400,json:{error:saveError}});
         const row=frames.find(row=>row.id===payload.id);
-        Object.assign(row,{status:payload.reviewed?'reviewed':'corrected',reviewed:payload.reviewed,revision:row.revision+1,head_side:payload.head_side,notes:payload.notes});
+        Object.assign(row,{status:payload.reviewed?'reviewed':'corrected',reviewed:payload.reviewed,revision:row.revision+1,head_side:payload.head_side,notes:payload.notes,...(payload.decision?{decision:payload.decision}:{})});
         return route.fulfill({json:meta(row)});
       }
       unexpected.push(request.method()+' '+url.pathname);
@@ -49,6 +54,75 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||path.join(os.homedir(),'
     }
     async function head(){await page.locator('#head input[value=left]').check()}
     async function approved(){await page.locator('#approve').click();await page.waitForFunction(()=>!state.busy)}
+
+    // One click saves direction, keep decision, notes and mask in one request.
+    await reset(false);
+    await page.locator('#head input[value=left]').check();
+    await page.locator('#notes').fill('保留边界修改');
+    await page.locator('#quickKeepLeft').click();
+    await page.waitForFunction(()=>!state.busy&&!state.dirty);
+    assert.equal(attempts.length,1);
+    assert.equal(attempts[0].head_side,'left');assert.equal(attempts[0].decision,'keep');
+    assert.equal(attempts[0].reviewed,true);assert.equal(attempts[0].notes,'保留边界修改');
+    assert(attempts[0].mask.startsWith('data:image/png;base64,'));
+    assert.equal(await page.evaluate(()=>state.current.id),'p1a');
+    assert.equal(await page.locator('#head input:checked').inputValue(),'left');
+    assert.equal(await page.locator('#decisionState').textContent(),'已保留');
+    assert.equal(await page.evaluate(()=>state.rows[0].decision),'keep');
+    await page.reload();await page.waitForFunction(()=>state.meta&&!state.busy);
+    assert.equal(await page.locator('#decisionState').textContent(),'已保留');
+
+    // Conflicting explicit choices disable the shortcut and Enter cannot overwrite them.
+    await reset(false);
+    for(const direction of ['right','up','down']){
+      await page.locator('#head input[value='+direction+']').check();
+      assert(await page.locator('#quickKeepLeft').isDisabled());
+      await page.keyboard.press('Enter');
+      assert.equal(attempts.length,0);
+      assert.equal(await page.locator('#head input:checked').inputValue(),direction);
+    }
+    await head();assert(await page.locator('#quickKeepLeft').isEnabled());
+    await page.locator('#notes').fill('筛选说明');
+    for(const id of ['rejectResult','unsureResult']){
+      await page.locator('#'+id).click();await page.waitForFunction(()=>!state.busy);
+      assert(await page.locator('#quickKeepLeft').isDisabled());
+      await page.keyboard.press('Enter');assert.equal(attempts.length,0);
+    }
+    await page.locator('#keepResult').click();await page.waitForFunction(()=>!state.busy);
+    assert(await page.locator('#quickKeepLeft').isEnabled());
+    // Text entry, IME composition, repeat, and dialogs do not trigger saves.
+    await page.locator('#notes').focus();await page.keyboard.press('Enter');
+    await page.locator('#search').focus();await page.keyboard.press('Enter');
+    await page.evaluate(()=>{document.activeElement.blur();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}));document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,repeat:true}));});
+    await page.evaluate(()=>$('previewDialog').showModal());
+    await page.keyboard.press('Enter');assert.equal(attempts.length,0);
+    await page.evaluate(()=>$('previewDialog').close());
+    // Enter works with focus still on the selected direction and honors auto-next.
+    await head();await page.locator('#head input[value=left]').focus();await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>!state.busy&&!state.dirty);
+    assert.equal(attempts.length,1);assert.equal(attempts[0].decision,'keep');
+    assert.equal(await page.evaluate(()=>state.current.id),'p1a');
+    await reset();await page.locator('#approve').focus();await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>!state.busy&&state.current?.id==='p1b');
+    assert.equal(attempts.length,1);assert.equal(attempts[0].head_side,'left');assert.equal(attempts[0].decision,'keep');
+
+    // Failure never records a keep decision or navigates; retry can succeed.
+    await reset();saveError='保存失败：修订版本冲突';
+    await page.locator('#quickKeepLeft').click();await page.waitForFunction(()=>!state.busy);
+    assert.equal(await page.evaluate(()=>state.current.id),'p1a');
+    assert.equal(frames[0].decision,'pending');assert.equal(frames[0].reviewed,false);
+    assert.equal(await page.evaluate(()=>state.dirty),true);
+    assert((await page.locator('#message').textContent()).includes(saveError));
+    saveError=null;
+    await page.locator('#quickKeepLeft').click();
+    await page.waitForFunction(()=>!state.busy&&state.current?.id==='p1b');
+    assert.equal(frames[0].decision,'keep');assert.equal(frames[0].reviewed,true);
+
+    // Keep filtering must snapshot the next row before the decision changes the list.
+    await reset();await page.locator('#filter').selectOption('decision:pending');
+    await page.locator('#quickKeepLeft').click();
+    await page.waitForFunction(()=>!state.busy&&state.current?.id==='p1b');
+    assert.equal(await page.locator('.frame[data-id="p1a"]').count(),0);
 
     // All directions are immediately visible; save and reload each stored choice.
     await reset(false);
@@ -109,6 +183,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||path.join(os.homedir(),'
     await page.waitForFunction(()=>state.busy);
     assert.equal(await page.evaluate(()=>state.current.id),'p1a');
     assert(await page.locator('#autoNextPig').isDisabled(),'Preference must stay fixed while saving');
+    assert(await page.locator('#quickKeepLeft').isDisabled(),'Quick save stays locked while saving');
     for(const radio of await page.locator('#head input').all())assert(await radio.isDisabled(),'Head direction must stay fixed while saving');
     await pendingSave;
     assert(releaseSave,'Save request should be waiting for acknowledgement');

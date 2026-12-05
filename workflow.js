@@ -10,7 +10,7 @@ let directorySelecting=false;
 let currentExport=null;
 let batchInputInitialized=false;
 
-function flowMessage(text,error=false){$('flowMessage').textContent=text;$('flowMessage').style.color=error?'#ffb0aa':'#a9d8c6'}
+function flowMessage(text,error=false){$('flowMessage').textContent=text;$('flowMessage').style.color=error?'#b42318':'#087b60'}
 function jobRunning(job){return job&&['running','stopping'].includes(job.status)}
 function setFlowBusy(value){flowBusy=value;for(const id of ['batchInputMode','startBatch','scanSource','loadResults','newBatch','openResults','reviewCurrent','exportOpen','chooseSource','chooseParent','chooseResults','chooseRelocated'])$(id).disabled=value||state.jobActive||state.exportActive||directorySelecting}
 function setMode(mode){
@@ -41,7 +41,7 @@ function resetEditor(){
   state.samBox=null;state.samStart=null;state.samPredictionId=null;state.undo=[];state.redo=[];
   for(const [canvas,ctx]of [[$('base'),bc],[$('paint'),pc],[$('mask'),mc]])ctx.clearRect(0,0,canvas.width,canvas.height);
   $('title').textContent='选择一张底图';$('capture').textContent='';setHeadSide('unknown');$('notes').value='';
-  $('geometryNote').textContent='';
+  $('geometryNote').textContent='';updateInfraredPreview();
 }
 async function adoptWorkspace(data,{loadFirst=true}={}){
   const changed=state.datasetId!==data.dataset_id;
@@ -184,8 +184,10 @@ async function decideResult(decision){
   if(decision==='reject'&&!$('notes').value.trim()){message('请在备注里填写淘汰原因后再点击淘汰。',true);$('notes').focus();return}
   controls(true);
   try{
-    const meta=await api('/api/decide',{id:state.current.id,revision:state.meta.revision||0,decision,notes:$('notes').value});
+    const meta=await api('/api/decide',{id:state.current.id,revision:state.meta.revision||0,decision,notes:$('notes').value,head_side:headSide()});
     state.meta={...state.meta,...meta};Object.assign(state.current,{decision:meta.decision,revision:meta.revision});
+    if(state.meta.geometry_review_only){state.dirty=false;$('title').textContent='耳标 '+state.current.pig_id}
+    Object.assign(state.current,{status:meta.status});
     readStats(state.meta);renderList();message('筛选已记录：'+decisionNames[decision]+'。'+(state.dirty?'画布修改仍需点击“保存修正”。':''));
   }catch(e){message(e.message,true)}finally{controls(false)}
 }

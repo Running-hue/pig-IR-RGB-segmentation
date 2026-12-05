@@ -144,11 +144,28 @@ class Workspace:
         for value in (remembered,recorded):
             if isinstance(value,str) and value.strip() and Path(value).expanduser().is_dir():
                 return directory(value)
-        # A copied dataset often keeps its last few folder names. Check only
-        # nearby paths with those exact names, never scan entire drives.
+        # A copied dataset can also rename the grouping folder above its export.
+        # Inspect directory names one level around the results, without walking
+        # file trees or drive roots. Validate every manifest capture below.
         parts=PureWindowsPath(recorded).parts if isinstance(recorded,str) else ()
         candidates=set()
-        for parent in (output.parent,output.parent.parent):
+        anchors={output.parent,output.parent.parent}
+        for parent in tuple(anchors):
+            if parent==Path(parent.anchor):
+                continue
+            try:
+                children=list(parent.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                if (child.name.startswith('.') or child==output or child in output.parents
+                        or child.is_symlink() or (hasattr(child,'is_junction') and child.is_junction())):
+                    continue
+                try:
+                    if child.is_dir():anchors.add(child)
+                except OSError:
+                    continue
+        for parent in sorted(anchors):
             for count in range(1,min(4,len(parts))+1):
                 suffix=parts[-count:]
                 if any(part in {'.','..'} or '/' in part or '\\' in part or ':' in part for part in suffix):
@@ -207,6 +224,16 @@ class Workspace:
                 raise ValueError('成果清单包含无效或重复采集编号')
             ids.add(row['id'])
             rows.append(row)
+        for entry in data.get('segmentation_failures',[]):
+            rel=entry.get('relative_dir')
+            if (not isinstance(rel,str) or not rel or PureWindowsPath(rel).drive or PureWindowsPath(rel).root
+                    or '\\' in rel or '..' in Path(rel).parts):
+                raise ValueError('分割失败记录包含无效的采集相对路径')
+            if rel in available and not any(row['relative_dir']==rel for row in rows):
+                row={**available[rel]}
+                if row['id'] in ids:raise ValueError('成果清单包含重复采集编号')
+                if output not in (output/rel).resolve().parents:raise ValueError('成果路径异常')
+                ids.add(row['id']);rows.append(row)
         dataset=Dataset(source,output,rows=rows,mode=mode)
         with self.lock:
             self._idle()
@@ -344,6 +371,12 @@ class Workspace:
         if self.job and self.job.get('output')==str(dataset.output):
             reports.append((self.job.get('errors',[]),False))
         known={row['relative_dir']:row for row in dataset.rows}
+        saved_failures=[]
+        for row in dataset.rows:
+            meta=dataset.metadata(row)
+            if meta.get('status')=='failed':
+                saved_failures.append({**row,'error':meta.get('segmentation_error') or meta.get('error') or '分割失败，未记录具体原因'})
+        reports.insert(0,(saved_failures,False))
         failures={}
         for entries,archived in reports:
             if not isinstance(entries,list):
@@ -365,7 +398,9 @@ class Workspace:
                 row=row or {**entry,'pig_id':entry.get('pig_id') or next(
                     (part[4:] for part in reversed(parts) if part.startswith('pig_')),'未知'),
                     'capture_id':entry.get('capture_id') or parts[-1]}
-                failures[rel]={**row,'relative_dir':rel,'source_dir':str(dataset.source/rel),
+                saved=dataset.metadata(row) if rel in known else entry
+                review={key:saved[key] for key in ['decision','notes','head_side','revision','decision_at','decision_history'] if key in saved}
+                failures[rel]={**row,**review,'relative_dir':rel,'source_dir':str(dataset.source/rel),
                                'status':'failed','reviewed':False,
                                'camera_type':{'iToF':'itof','双目':'stereo'}.get(self.camera_label(row),'unknown'),
                                'error':str(entry.get('error') or '分割失败，未记录具体原因')}
@@ -475,6 +510,7 @@ class Workspace:
             by_rel={entry['relative_dir']:entry for entry in failures}
             selected=list(dataset.rows if rows is None else rows)
             present={row['relative_dir'] for row in selected}
+            known={row['relative_dir'] for row in dataset.rows}
             # Archived failures need not be in the filtered export's editable frame list.
             selected.extend(entry for entry in failures if entry['relative_dir'] not in present)
             result=io.StringIO()
@@ -483,7 +519,7 @@ class Workspace:
                              '相机类型','采集相对路径','分割失败原因','猪头侧方向'])
             for row in selected:
                 failure=by_rel.get(row['relative_dir'])
-                m=dataset.metadata(row) if not failure else {}
+                m=dataset.metadata(row) if row['relative_dir'] in known else (failure or {})
                 dest='' if failure else str(Path(output)/row['relative_dir'] if output else dataset.dest(row))
                 writer.writerow([row['pig_id'],row['capture_id'],
                                  {'keep':'保留','reject':'淘汰','unsure':'待定','pending':'未筛选'}.get(m.get('decision','pending')),
