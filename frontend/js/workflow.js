@@ -1,4 +1,4 @@
-// Folder selection, background jobs and result decisions for the local editor.
+// Folder selection, background jobs and result export for the local editor.
 let workspaceData=null;
 let currentJob=null;
 let directoryTarget=null;

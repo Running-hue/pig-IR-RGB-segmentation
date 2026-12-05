@@ -1,11 +1,15 @@
-const {chromium}=require('/Users/mugua-zhaojiangtao/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const path=require('node:path');
+const os=require('node:os');
+let chromium;
+try{({chromium}=require('playwright'))}catch{
+  ({chromium}=require(path.join(os.homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')));
+}
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const path=require('node:path');
 
 (async()=>{
   const root=process.argv[2];assert(root,'Pass synthetic fixture root');
-  const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});
   try{
     const page=await browser.newPage({viewport:{width:1280,height:720}}),errors=[],pickerCalls=[];
     page.on('pageerror',e=>errors.push(e.message));
@@ -61,7 +65,7 @@ const path=require('node:path');
     assert(fs.existsSync(path.join(frame,'trunk_mask_working.png')));
     assert(fs.existsSync(path.join(frame,'revisions','00002','mask.png')));
     assert(fs.readFileSync(path.join(target,'筛选记录.csv'),'utf8').includes('保留'));
-    const artifacts=path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
+    const artifacts=process.env.BROWSER_ARTIFACTS||path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
     await page.screenshot({path:path.join(artifacts,'export_dialog.png')});
     await page.locator('#exportStart').click();
     await page.waitForFunction(()=>document.getElementById('exportMessage').textContent.includes('已存在'));

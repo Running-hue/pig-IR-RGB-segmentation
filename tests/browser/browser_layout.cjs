@@ -1,11 +1,15 @@
 // Read-only layout checks against an already running workbench with results loaded.
-const {chromium}=require('/Users/mugua-zhaojiangtao/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const path=require('node:path');
+const os=require('node:os');
+let chromium;
+try{({chromium}=require('playwright'))}catch{
+  ({chromium}=require(path.join(os.homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')));
+}
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const path=require('node:path');
 
 (async()=>{
-  const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});
   try{
     const page=await browser.newPage();
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -18,7 +22,7 @@ const path=require('node:path');
     const csv=await page.locator('#csvExport').getAttribute('href');
     assert(csv.includes('dataset_id='));
     assert((await page.request.get(new URL(csv,page.url()).href)).ok());
-    const artifacts=path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
+    const artifacts=process.env.BROWSER_ARTIFACTS||path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
     for(const [width,height]of [[1440,900],[1423,776],[1366,768],[1280,720],[1024,768]]){
       await page.setViewportSize({width,height});
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

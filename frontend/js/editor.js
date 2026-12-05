@@ -1,3 +1,4 @@
+// Canvas editing, mask review progress and capture-list filters.
 const TOKEN=document.querySelector('meta[name="app-token"]').content;
 const $=id=>document.getElementById(id);
 const state={rows:[],current:null,meta:null,tool:'brush',view:'overlay',dirty:false,maskDirty:false,draw:false,points:[],undo:[],redo:[],busy:false,loadSeq:0,samPoints:[],samBox:null,samStart:null,samPredictionId:null,datasetId:null,jobActive:false,exportActive:false,cameraFilter:'all'};
@@ -11,7 +12,34 @@ const names={failed:'分割失败',pending:'未生成',draft:'待复核',correct
 const decisionNames={pending:'未筛选',keep:'已保留',reject:'已淘汰',unsure:'待定'};
 function cameraLabel(row){return row.camera_label||'未识别'}
 function visibleRows(){const term=$('search').value.trim().toLowerCase(),filter=$('filter').value;return state.rows.filter(r=>(state.cameraFilter==='all'||(r.camera_type||'unknown')===state.cameraFilter)&&(filter==='all'||(filter.startsWith('decision:')?(r.decision||'pending')===filter.split(':')[1]:r.status===filter))&&(r.pig_id+' '+r.capture_id+' '+cameraLabel(r)).toLowerCase().includes(term))}
+function renderMaskProgress(){
+  const frag=document.createDocumentFragment(),labels={itof:'iToF',stereo:'双目',unknown:'未识别'};
+  let totalGenerated=0,totalReviewed=0;
+  for(const [kind,label]of Object.entries(labels)){
+    const rows=state.rows.filter(r=>(r.camera_type||'unknown')===kind);
+    $('cameraFilter').querySelector(`option[value="${kind}"]`).hidden=kind==='unknown'&&!rows.length;
+    if(kind==='unknown'&&!rows.length)continue;
+    const generated=rows.filter(r=>['draft','corrected','reviewed'].includes(r.status));
+    const reviewed=generated.filter(r=>r.reviewed);
+    totalGenerated+=generated.length;totalReviewed+=reviewed.length;
+    const group=document.createElement('div');group.className='cameraProgress';group.dataset.camera=kind;
+    const text=document.createElement('div');text.className='cameraProgressText';text.id=kind+'MaskProgressText';
+    const name=document.createElement('strong');name.textContent=label+'：';
+    const count=document.createElement('span');count.textContent=`${reviewed.length} / ${generated.length}`;
+    text.append(name,count);
+    const progress=document.createElement('progress');progress.id=kind+'MaskProgress';progress.max=Math.max(1,generated.length);progress.value=reviewed.length;
+    progress.setAttribute('aria-label',label+'掩码复核进度');
+    progress.setAttribute('aria-valuetext',generated.length?`${reviewed.length} / ${generated.length} 已确认`:'暂无已生成掩码');
+    group.title=`${label} · 已生成 ${generated.length} · 已确认 ${reviewed.length} · 待复核 ${generated.length-reviewed.length}`;
+    group.append(text,progress);frag.append(group);
+  }
+  $('maskProgressText').textContent=`${totalReviewed} / ${totalGenerated}`;
+  $('cameraMaskProgress').replaceChildren(frag);
+}
 function renderList(){
+  const cameraKinds=new Set(state.rows.map(r=>r.camera_type||'unknown'));
+  if(state.cameraFilter!=='all'&&!cameraKinds.has(state.cameraFilter))state.cameraFilter='all';
+  $('cameraFilter').value=state.cameraFilter;
   const frag=document.createDocumentFragment(),rows=visibleRows();
   for(const r of rows){
     const b=document.createElement('button');b.className='frame'+(r.id===state.current?.id?' current':'');b.dataset.id=r.id;
@@ -20,17 +48,21 @@ function renderList(){
     const sub=document.createElement('small');sub.className='frameSub';const badge=document.createElement('span');badge.className='cameraBadge '+(r.camera_type||'unknown');badge.textContent=cameraLabel(r);badge.title=r.camera_name||'按采集目录识别';const time=document.createElement('span');time.className='captureTime';time.textContent=r.capture_id;time.title=r.capture_id;sub.append(badge,time);b.append(line,sub);b.onclick=()=>openFrame(r);frag.append(b);
   }
   $('list').replaceChildren(frag);
-  const reviewed=state.rows.filter(r=>r.reviewed).length,kept=state.rows.filter(r=>r.decision==='keep').length,generated=state.rows.filter(r=>['draft','corrected','reviewed'].includes(r.status)).length,failed=state.rows.filter(r=>r.status==='failed').length,total=state.rows.length;
+  const reviewed=state.rows.filter(r=>r.reviewed).length,kept=state.rows.filter(r=>r.decision==='keep').length,total=state.rows.length;
   const automatic=state.rows.filter(r=>r.decision_source==='automatic');
   const automaticCounts=automatic.length?` · 自动保留 ${automatic.filter(r=>r.decision==='keep').length} · 待定 ${automatic.filter(r=>r.decision==='unsure').length} · 淘汰 ${automatic.filter(r=>r.decision==='reject').length}`:'';
   $('counts').textContent=`${new Set(state.rows.map(r=>r.pig_id)).size} 头猪 · ${total} 次采集\n保留 ${kept} · 掩码已确认 ${reviewed}${automaticCounts}`;
-  for(const button of document.querySelectorAll('[data-camera]')){const kind=button.dataset.camera,count=kind==='all'?total:state.rows.filter(r=>(r.camera_type||'unknown')===kind).length;button.textContent=(kind==='all'?'全部':{itof:'iToF',stereo:'双目',unknown:'未识别'}[kind])+' '+count;button.hidden=kind==='unknown'&&!count;button.classList.toggle('active',state.cameraFilter===kind)}
-  $('segProgressText').textContent=`${generated+failed} / ${total}`;$('segProgress').max=Math.max(1,total);$('segProgress').value=generated+failed;
-  $('segProgressDetail').textContent=`已生成 ${generated} · 失败 ${failed} · 待处理 ${total-generated-failed}`;
-  $('maskProgressText').textContent=`${reviewed} / ${generated}`;$('maskProgress').max=Math.max(1,generated);$('maskProgress').value=reviewed;
-  $('visibleCount').textContent=`${state.cameraFilter==='all'?'全部相机':{itof:'iToF',stereo:'双目',unknown:'未识别'}[state.cameraFilter]} · 显示 ${rows.length} / ${total} 次`;
+  renderMaskProgress();
+  const cameraTotal=state.cameraFilter==='all'?total:state.rows.filter(r=>(r.camera_type||'unknown')===state.cameraFilter).length;
+  $('visibleCount').textContent=`${rows.length} / ${cameraTotal} 条`;
 }
-for(const b of document.querySelectorAll('[data-camera]'))b.onclick=()=>{if(state.busy)return;state.cameraFilter=b.dataset.camera;renderList()};
+$('cameraFilter').onchange=()=>{if(state.busy){$('cameraFilter').value=state.cameraFilter;return}state.cameraFilter=$('cameraFilter').value;renderList()};
+$('filterToggle').onclick=()=>{
+  const collapsed=$('listFilterPanel').hidden;
+  $('listFilterPanel').hidden=!collapsed;
+  $('filterToggle').textContent=collapsed?'收起筛选':'展开筛选';
+  $('filterToggle').setAttribute('aria-expanded',String(collapsed));
+};
 function fit(){if(!state.meta)return;const w=state.meta.width,h=state.meta.height,z=$('zoom').value;const s=z==='fit'?Math.min(($('viewport').clientWidth-12)/w,($('viewport').clientHeight-12)/h):Number(z);$('stage').style.width=w*s+'px';$('stage').style.height=h*s+'px'}
 new ResizeObserver(fit).observe($('viewport'));$('zoom').onchange=fit;
 function render(){renderPending=false;if(!state.meta)return;const w=$('mask').width,h=$('mask').height;pc.clearRect(0,0,w,h);if(state.view==='binary'){pc.drawImage($('mask'),0,0)}else if(state.view==='overlay'){const bits=mc.getImageData(0,0,w,h),out=pc.createImageData(w,h),a=Number($('opacity').value)*2.55;for(let i=0;i<bits.data.length;i+=4){if(bits.data[i]>127){out.data[i]=49;out.data[i+1]=229;out.data[i+2]=170;out.data[i+3]=a}}pc.putImageData(out,0,0)}if(state.points.length){pc.strokeStyle='#ffcf72';pc.lineWidth=2;pc.beginPath();state.points.forEach((p,i)=>i?pc.lineTo(p.x,p.y):pc.moveTo(p.x,p.y));pc.stroke();for(const p of state.points){pc.fillStyle='#ffcf72';pc.beginPath();pc.arc(p.x,p.y,3,0,Math.PI*2);pc.fill()}}drawSamPrompts()}

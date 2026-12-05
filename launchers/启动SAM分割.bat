@@ -1,6 +1,8 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONDONTWRITEBYTECODE=1"
+cd /d "%~dp0.."
 set "task_python=%CD%\.venv\Scripts\python.exe"
 if not exist "%task_python%" (
     echo Please create .venv and install config/requirements-sam.txt first. See docs/DEPLOYMENT.md.

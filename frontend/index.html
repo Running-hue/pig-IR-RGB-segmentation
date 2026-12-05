@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>猪体分割工作台</title>
 <meta name="app-token" content="__TOKEN__">
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/css/styles.css">
 <header><div class="headerIdentity"><h1>猪体分割与复核</h1><div id="source" class="muted path">选择原始目录开始分割，或打开已有成果</div></div><div class="headerActions"><button id="newBatch">新建分割任务</button><button id="openResults">打开成果目录</button><button id="reviewCurrent" hidden>查看当前成果</button><button id="recordsOpen" hidden>分割记录</button><button id="exportOpen" hidden>导出筛选成果</button><a id="csvExport" download="分割成果筛选记录.csv" hidden>下载筛选记录 CSV</a><div id="counts" class="muted"></div></div></header>
 <section id="workflow">
 <div id="currentDataset" hidden></div>
@@ -26,7 +26,21 @@
 <section id="jobPanel" hidden><div class="jobLine"><div id="jobText"></div><div class="headerActions"><button id="stopBatch">停止任务</button><button id="enterReview" class="primary" hidden>进入成果复核</button></div></div><progress id="jobProgress" max="1" value="0"></progress><details id="jobErrorDetails" hidden><summary>查看失败记录</summary><div id="jobErrors"></div></details></section>
 <div id="emptyHint"><h2>先选择一个文件夹</h2><p>新数据点击“新建分割任务”；已有分割结果点击“打开成果目录”。</p></div>
 <div class="shell" id="editor" hidden>
-<aside class="left"><input id="search" placeholder="搜索耳标或拍摄时间" aria-label="搜索采集"><div id="cameraTabs" role="group" aria-label="相机筛选"><button data-camera="all" class="active">全部</button><button data-camera="itof">iToF</button><button data-camera="stereo">双目</button><button data-camera="unknown" hidden>未识别</button></div><select id="filter" aria-label="筛选状态"><option value="all">全部采集</option><option value="decision:pending">未筛选</option><option value="decision:keep">已保留</option><option value="decision:reject">已淘汰</option><option value="decision:unsure">待定</option><option value="draft">待复核初稿</option><option value="corrected">已修正，待确认</option><option value="reviewed">已确认合格</option><option value="pending">未生成</option><option value="failed">分割失败</option></select><div id="reviewProgress"><div class="progressLine"><span>分割进度</span><span id="segProgressText"></span></div><progress id="segProgress" value="0" max="1"></progress><small id="segProgressDetail"></small><div class="progressLine"><span>掩码复核</span><span id="maskProgressText"></span></div><progress id="maskProgress" value="0" max="1"></progress><small id="visibleCount"></small></div><div id="list"></div><small>筛选记录保存在当前成果目录；原始数据只读。</small></aside>
+<aside class="left">
+<section id="maskReviewProgress" aria-label="掩码复核进度">
+<div class="sectionHeading"><h2>掩码复核</h2><small id="maskProgressText"></small></div>
+<div id="cameraMaskProgress"></div>
+</section>
+<div id="listFilterPanel">
+<input id="search" placeholder="搜索耳标或拍摄时间" aria-label="搜索采集">
+<div class="listFilters">
+<label for="cameraFilter">相机<select id="cameraFilter" aria-label="相机筛选"><option value="all">全部相机</option><option value="itof">iToF</option><option value="stereo">双目</option><option value="unknown" hidden>未识别</option></select></label>
+<label for="filter">筛选状态<select id="filter" aria-label="筛选状态"><option value="all">全部状态</option><option value="decision:pending">未筛选</option><option value="decision:keep">已保留</option><option value="decision:reject">已淘汰</option><option value="decision:unsure">待定</option><option value="draft">待复核初稿</option><option value="corrected">已修正，待确认</option><option value="reviewed">已确认合格</option><option value="pending">未生成</option><option value="failed">分割失败</option></select></label>
+</div>
+</div>
+<button id="filterToggle" type="button" aria-expanded="true" aria-controls="listFilterPanel">收起筛选</button>
+<div class="listHeading"><strong>采集列表</strong><small id="visibleCount"></small></div>
+<div id="list"></div><small>筛选记录保存在当前成果目录；原始数据只读。</small></aside>
 <main>
 <div class="caption"><div class="captureIdentity"><div id="title">选择一张底图</div><small id="capture"></small></div><div><small id="reviewInputMode"></small> <button id="prev">上一张</button> <button id="next">下一张</button></div></div>
 <div class="toolbar" id="tools"><button data-tool="brush" class="active">补画 B</button><button data-tool="erase">擦除 E</button><button data-tool="polyAdd">多边形补画</button><button data-tool="polyErase">多边形擦除</button><button id="finishPoly">闭合轮廓 ↵</button><button id="undo">撤销</button><button id="redo">重做</button></div>
@@ -57,6 +71,6 @@
 </div><small>复制所选采集的掩码、叠加图、复核记录及修订历史，并生成筛选 CSV，同时附带全批次分割失败记录（含已补充分割的历史）。CSV 会注明实际导出的成果。导出目录可重新打开复核；原始红外、深度和 RGB 仍从原始目录读取。导出期间暂停编辑。</small>
 <div id="exportProgress" role="status"></div><div id="exportMessage" role="alert"></div><div class="exportActions"><button id="exportStart" class="primary">开始导出</button></div></dialog>
 <dialog id="recordsDialog"><div class="caption"><strong>分割记录</strong><button id="recordsClose">关闭</button></div><div class="recordsToolbar"><select id="recordsFilter" aria-label="分割记录范围"><option value="all">全部记录</option><option value="failed">仅未解决失败</option><option value="history">全部失败历史</option></select><small id="recordsSummary"></small><a id="recordsCsv" download="分割成果筛选记录.csv">下载记录 CSV（含失败原因）</a></div><div class="recordsTable"><table><thead><tr><th>相机</th><th>耳标／采集</th><th>状态</th><th>失败原因／历史</th></tr></thead><tbody id="recordsBody"></tbody></table></div><small>导出筛选成果会附带全批次失败清单；已补充分割的历史仍会保留。</small></dialog><dialog id="directoryDialog"><div class="caption"><strong id="directoryTitle">选择文件夹</strong><button id="directoryCancel">关闭</button></div><div class="folderField" style="margin-top:14px"><input id="directoryPath" aria-label="文件夹路径" placeholder="粘贴完整路径，或逐级打开文件夹"><button id="directoryGo">前往</button><button id="directoryUp">上一级</button></div><div id="directoryInfo"></div><div id="directoryError" role="alert"></div><div id="directoryList"></div><button id="directoryUse" class="primary">使用此文件夹</button></dialog>
-<script src="/editor.js"></script>
-<script src="/workflow.js"></script>
+<script src="/js/editor.js"></script>
+<script src="/js/workflow.js"></script>
 </html>

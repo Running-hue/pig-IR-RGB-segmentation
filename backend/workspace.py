@@ -53,6 +53,49 @@ def directory(value):
     return path
 
 
+def inferred_source(output, original_source, saved, mode):
+    """Find a moved source tree using the result location and saved relative paths."""
+    if not isinstance(original_source,str) or not original_source.strip() or not isinstance(saved,list):
+        return None
+    source_name=Path(original_source).name
+    if not source_name:
+        return None
+    paths=[]
+    for entry in saved:
+        relative=entry.get('relative_dir') if isinstance(entry,dict) else None
+        if not isinstance(relative,str) or not relative or Path(relative).is_absolute():
+            return None
+        parts=Path(relative).parts
+        if not parts or any(part in {'','.','..'} for part in parts):
+            return None
+        paths.append(relative)
+    expected=set(paths)
+    candidates=[]
+    seen=set()
+    for anchor in (output,*output.parents):
+        for candidate in (anchor/source_name, anchor if anchor.name.casefold()==source_name.casefold() else None):
+            if candidate is None:
+                continue
+            try:
+                candidate=candidate.resolve()
+            except OSError:
+                continue
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            candidates.append(candidate)
+    for candidate in candidates:
+        if not candidate.is_dir() or candidate==output or candidate in output.parents or output in candidate.parents:
+            continue
+        try:
+            available={row['relative_dir']:row for row in discover(candidate,mode)}
+        except (OSError,ValueError):
+            continue
+        if expected and expected.issubset(available):
+            return candidate, available
+    return None
+
+
 class Workspace:
     def __init__(self, state_dir, initial_output=None, model_factory=None, processor=None):
         self.state_dir=Path(state_dir).resolve()
@@ -147,16 +190,47 @@ class Workspace:
             raise ValueError('该目录没有 dataset.json，请选择分割成果的根目录，而不是某头猪或某次采集目录')
         data=json.loads(manifest.read_text())
         mode=input_mode(data.get('input_mode','infrared'))
-        source=directory(source_override or self.settings.get('source_overrides',{}).get(str(output)) or data['source'])
-        source,output=validate_output(source,output)
-        if self.state_dir==source or source in self.state_dir.parents or self.state_dir in source.parents:
-            raise ValueError('原始目录与工作台进度目录必须相互独立')
-        available={r['relative_dir']:r for r in discover(source,mode)}
         saved=data.get('frames')
         if saved==[] and (output/'segmentation_failures.json').is_file():
             raise ValueError('该目录仅包含失败报告，没有分割图像；请查阅其中的筛选记录.csv 或分割失败记录.csv')
         if not isinstance(saved,list) or not saved:
             raise ValueError('成果清单中没有采集记录')
+        remembered=(self.settings.get('source_overrides') or {}).get(str(output))
+        source=None
+        available=None
+        source_error=None
+        for preferred in (source_override,remembered,data.get('source')):
+            if not preferred:
+                continue
+            try:
+                candidate=directory(preferred)
+            except ValueError as exc:
+                if preferred==source_override:
+                    raise
+                source_error=source_error or exc
+                continue
+            rows=discover(candidate,mode)
+            available_by_rel={r['relative_dir']:r for r in rows}
+            if all(isinstance(entry,dict) and entry.get('relative_dir') in available_by_rel for entry in saved):
+                source,available=candidate,available_by_rel
+                break
+            if source_error is None:
+                source_error=ValueError(f'原始目录中没有成果清单所需的全部采集：{candidate}')
+        inferred=False
+        if source is None and not source_override:
+            relocated=inferred_source(output,data.get('source'),saved,mode)
+            if relocated:
+                source,available_by_rel=relocated
+                available=available_by_rel
+                inferred=True
+        if source is None:
+            detail=f'：{source_error}' if source_error else ''
+            raise ValueError(f'原始数据目录不存在或与成果不匹配{detail}；请选择移动后的原始数据根目录')
+        source,output=validate_output(source,output)
+        if self.state_dir==source or source in self.state_dir.parents or self.state_dir in source.parents:
+            raise ValueError('原始目录与工作台进度目录必须相互独立')
+        if available is None:
+            available={r['relative_dir']:r for r in discover(source,mode)}
         rows=[]
         ids=set()
         for entry in saved:
@@ -186,7 +260,7 @@ class Workspace:
             self.startup_warning=''
             if remember:
                 self.settings.update(last_output=str(output),last_source=str(source))
-                if source_override:
+                if source_override or inferred:
                     self.settings.setdefault('source_overrides',{})[str(output)]=str(source)
                 self._remember()
             return self.listing()

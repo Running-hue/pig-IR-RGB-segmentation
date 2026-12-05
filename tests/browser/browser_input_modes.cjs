@@ -55,7 +55,7 @@ try{({chromium}=require('playwright'))}catch{
         assert(layout.side<=height&&layout.overflow<=1,JSON.stringify({mode,width,height,layout}));
       }
       await page.setViewportSize({width:1366,height:768});
-      const artifacts=path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
+      const artifacts=process.env.BROWSER_ARTIFACTS||path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
       await page.screenshot({path:path.join(artifacts,`input_mode_${mode}.png`)});
       const rowDir=path.join(folders[mode].folder,'pig_1','capture');
       const meta=JSON.parse(fs.readFileSync(path.join(rowDir,'segmentation.json')));

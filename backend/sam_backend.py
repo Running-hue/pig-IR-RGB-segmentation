@@ -12,6 +12,13 @@ CHECKPOINT = MODEL_DIR/'sam2.1_hiera_base_plus.pt'
 CONFIG = 'configs/sam2.1/sam2.1_hiera_b+.yaml'
 
 
+def inference_device(torch):
+    """Use the available accelerator without assuming that the host is a Mac."""
+    if torch.backends.mps.is_available():
+        return 'mps'
+    return 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
 def ready():
     return CHECKPOINT.is_file() and (REPO_DIR/'sam2'/CONFIG).is_file()
 
@@ -42,7 +49,7 @@ class SAMPredictor:
         from sam2.sam2_image_predictor import SAM2ImagePredictor
         torch.set_num_threads(4)
         self.torch = torch
-        self.device = ('mps' if torch.backends.mps.is_available() else 'cpu') if device == 'auto' else device
+        self.device = inference_device(torch) if device == 'auto' else device
         self.model = build_sam2(CONFIG, str(CHECKPOINT), device=self.device)
         self.predictor = SAM2ImagePredictor(self.model)
         self.current = None

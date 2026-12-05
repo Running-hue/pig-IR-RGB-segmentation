@@ -11,3 +11,5 @@ venv/
 __pycache__/
 *.pyc
 tests/artifacts/
+outputs/*
+!outputs/README.md

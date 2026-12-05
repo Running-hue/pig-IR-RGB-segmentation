@@ -1,12 +1,16 @@
-const {chromium}=require('/Users/mugua-zhaojiangtao/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const path=require('node:path');
+const os=require('node:os');
+let chromium;
+try{({chromium}=require('playwright'))}catch{
+  ({chromium}=require(path.join(os.homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')));
+}
 const fs=require('fs');
-const path=require('path');
 const assert=require('assert');
 
 (async()=>{
   const root=process.argv[2];assert(root,'Pass the temporary fixture root');
   const runName='browser_real_sam_'+Date.now();
-  const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
+  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});
   try{
     const page=await browser.newPage({viewport:{width:1540,height:1100}});
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -55,7 +59,7 @@ const assert=require('assert');
     const csv=await page.locator('#csvExport').getAttribute('href');
     const csvResponse=await page.request.get('http://127.0.0.1:8791'+csv);
     assert((await csvResponse.text()).includes('保留'));
-    const artifacts=path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
+    const artifacts=process.env.BROWSER_ARTIFACTS||path.join(__dirname,'..','artifacts');fs.mkdirSync(artifacts,{recursive:true});
     await page.screenshot({path:path.join(artifacts,'browser_review.png'),fullPage:true});
     await page.locator('#newBatch').click();
     await page.screenshot({path:path.join(artifacts,'browser_new_task.png'),fullPage:true});

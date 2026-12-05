@@ -1,9 +1,14 @@
 // Failed-frame opening, screening, recovery and reporting; isolated fixture only.
-const {chromium}=require('/Users/mugua-zhaojiangtao/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
-const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const path=require('node:path');
+const os=require('node:os');
+let chromium;
+try{({chromium}=require('playwright'))}catch{
+  ({chromium}=require(path.join(os.homedir(),'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')));
+}
+const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
  const root=process.argv[2];assert(root);
- const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});
  try{
   const page=await browser.newPage({viewport:{width:1366,height:768}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto('http://127.0.0.1:8796');await page.waitForFunction(()=>state.meta&&!state.busy);

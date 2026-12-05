@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from backend.dataset import Dataset
 from backend.core import Image, np, atomic_json, discover, input_fingerprint, mask_stats, png_bytes, read_input
@@ -167,3 +167,13 @@ class InputModesTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class InferenceDeviceTests(unittest.TestCase):
+    def test_auto_device_selects_available_backend_on_all_platforms(self):
+        from backend.sam_backend import inference_device
+        for mps, cuda, expected in [(True, True, 'mps'), (False, True, 'cuda'), (False, False, 'cpu')]:
+            torch = MagicMock()
+            torch.backends.mps.is_available.return_value = mps
+            torch.cuda.is_available.return_value = cuda
+            self.assertEqual(inference_device(torch), expected)

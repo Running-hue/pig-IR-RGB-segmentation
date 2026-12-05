@@ -13,9 +13,9 @@ from .paths import FRONTEND_DIR, STATE_DIR
 from .workspace import Workspace
 
 STATIC_ASSETS = {
-    '/styles.css': 'text/css; charset=utf-8',
-    '/editor.js': 'text/javascript; charset=utf-8',
-    '/workflow.js': 'text/javascript; charset=utf-8',
+    '/css/styles.css': 'text/css; charset=utf-8',
+    '/js/editor.js': 'text/javascript; charset=utf-8',
+    '/js/workflow.js': 'text/javascript; charset=utf-8',
 }
 
 

@@ -16,3 +16,27 @@ header>.headerIdentity{flex:1;min-width:0}#source{max-width:100%}header>.headerA
 header{min-height:72px;padding:10px 16px;gap:12px}.headerActions{gap:6px}header button{font-size:12px;padding:7px 9px}#counts{font-size:11px}.shell{grid-template-columns:210px minmax(0,1fr) 275px}main{padding:10px;gap:4px}.caption{min-height:30px;flex-shrink:0}.captureIdentity{display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap}#capture{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}.caption>div:last-child{flex-shrink:0}#tools,#samTools,.viewToolbar{gap:4px;flex-shrink:0}main button,main select{padding:5px 7px;font-size:12px;min-height:30px}#tools button{white-space:nowrap}#samTools strong{font-size:13px}#samPromptCount{font-size:11px}#brush{width:65px}#opacity{width:50px}.inline{gap:4px}#geometryNote{line-height:1.4;font-size:11px}#message{min-height:17px;line-height:1.4;overflow-wrap:anywhere}#viewport{min-height:100px}.left{padding:12px;gap:8px}#cameraTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}#cameraTabs button{padding:6px 2px;font-size:12px;white-space:nowrap}#cameraTabs:has(button[data-camera="unknown"]:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}#reviewProgress{font-size:11px;border-bottom:1px solid var(--line);padding:3px 0 8px}#reviewProgress progress{height:4px;margin:4px 0}#reviewProgress small{display:block;font-size:10px;line-height:1.5}.progressLine{display:flex;justify-content:space-between;gap:5px}.progressLine:not(:first-child){margin-top:7px}.frame{gap:5px;padding:9px;flex-shrink:0}.frame .frameSub{display:flex;gap:6px;align-items:center;min-width:0}.frame .captureTime{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.cameraBadge{font-size:10px;line-height:1.5;padding:0 4px;border-radius:3px;background:#25434a;color:#b1e7ea;white-space:nowrap}.cameraBadge.stereo{background:#343449;color:#d4c7fa}.cameraBadge.unknown{background:#40392b;color:#e4d1a4}.pill.failed{color:#ffb0aa}.autoNextField{flex-direction:row;align-items:center;gap:6px;font-size:11px;line-height:1.5}.autoNextField input{width:14px;height:14px;margin:0;padding:0;accent-color:var(--green)}.saveGroup{gap:5px}.saveGroup button{padding:6px 8px}#recordsDialog{width:min(1000px,94vw);max-height:88dvh}#recordsDialog a{color:var(--green);font-size:12px}.recordsToolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.recordsTable{max-height:60dvh;overflow:auto;margin:10px 0}table{width:100%;border-collapse:collapse;font-size:12px;text-align:left}th,td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{position:sticky;top:0;background:#14232b}td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;max-width:480px}td small{display:block}.recordError{color:#ffb0aa}
 @media(min-width:821px) and (max-width:1200px){.shell{grid-template-columns:180px minmax(0,1fr) 255px}.left{padding:9px}.headerActions{gap:4px}header button,#csvExport{padding:6px;font-size:11px}header{gap:8px}main{padding:8px}#samPromptCount{flex-basis:100%;line-height:1.2}#reviewInputMode{display:none}}
 @media(max-width:820px){.shell{display:flex}.left{height:340px}main{height:780px}header .headerActions{flex-wrap:wrap}.captureIdentity{max-width:60%}#recordsDialog{padding:12px}.recordsTable{max-height:55dvh}}
+
+/* Mask review and collapsible filters leave more room for the capture list. */
+.shell{grid-template-columns:240px minmax(0,1fr) 275px}
+.left> :not(#list){flex-shrink:0}
+#maskReviewProgress{border-bottom:1px solid var(--line);padding-bottom:9px}
+#maskReviewProgress h2{margin:0;font-size:14px}
+#maskReviewProgress .sectionHeading{justify-content:space-between;align-items:baseline;gap:6px}
+#maskReviewProgress small{font-size:11px;font-variant-numeric:tabular-nums}
+#cameraMaskProgress{display:flex;flex-direction:column;gap:9px;margin:11px 0 0}
+.cameraProgressText{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 3px;font-size:12px;line-height:1.7;font-variant-numeric:tabular-nums}
+.cameraProgressText strong{font-weight:500}
+.cameraProgressText span{white-space:nowrap}
+.cameraProgress progress{display:block;width:100%;height:7px;margin:5px 0 0;border:0;border-radius:8px;overflow:hidden;appearance:none;background:#293b42;color:var(--green)}
+.cameraProgress progress::-webkit-progress-bar{background:#293b42;border-radius:8px}
+.cameraProgress progress::-webkit-progress-value{background:#63bd9e;border-radius:8px}
+.cameraProgress progress::-moz-progress-bar{background:#63bd9e;border-radius:8px}
+.listFilters{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.listFilters label{min-width:0;color:var(--muted);font-size:11px}
+.listFilters select{width:100%;min-height:36px;padding:7px 5px;font-size:12px}
+#filterToggle{width:100%;min-height:32px;padding:7px 8px;font-size:12px}
+.listHeading{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:22px}
+.listHeading strong{font-size:13px}
+.listHeading small{font-size:11px;font-variant-numeric:tabular-nums}
+@media(max-width:820px){.left{height:430px}#list{min-height:160px}}

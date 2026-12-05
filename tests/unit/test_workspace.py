@@ -1,6 +1,7 @@
 import json
 import base64
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -139,6 +140,17 @@ class BrowserWorkflowTests(unittest.TestCase):
         self.assertEqual(restored.dataset.source,self.source.resolve())
         self.assertEqual(restored.startup_warning,'')
 
+    def test_relocated_source_is_inferred_next_to_moved_results(self):
+        result=self.result()
+        path=result/'dataset.json';data=json.loads(path.read_text())
+        data['source']=str(self.root/'old-machine'/'source');atomic_json(path,data)
+        reopened=self.manager.open_results(str(result))
+        self.assertEqual(reopened['source'],str(self.source.resolve()))
+        self.assertEqual(json.loads(path.read_text())['source'],data['source'])
+        restored=Workspace(self.root/'state')
+        self.assertEqual(restored.dataset.source,self.source.resolve())
+        self.assertEqual(restored.startup_warning,'')
+
     def export(self, name='filtered', **kw):
         result=self.manager.start_export({'dataset_id':self.manager.dataset.dataset_id,
                                          'parent':str(self.parent),'name':name,'scope':'keep',**kw})
@@ -190,7 +202,12 @@ class BrowserWorkflowTests(unittest.TestCase):
     def test_export_failure_cleans_partial_copy_and_does_not_follow_symlinks(self):
         self.start();self.manager.worker.join(timeout=10)
         d=self.manager.dataset;row=d.rows[0]
-        (d.dest(row)/'escape').symlink_to(self.source,target_is_directory=True)
+        try:
+            (d.dest(row)/'escape').symlink_to(self.source,target_is_directory=True)
+        except OSError as e:
+            if sys.platform=='win32' and e.winerror==1314:
+                self.skipTest('Windows symlink privilege unavailable')
+            raise
         target,_=self.export(scope='all')
         self.assertEqual(self.manager.export_job['status'],'failed')
         self.assertIn('符号链接',self.manager.export_job['error'])
