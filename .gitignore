@@ -11,3 +11,7 @@ venv/
 __pycache__/
 *.pyc
 tests/artifacts/
+*.pyo
+Thumbs.db
+Desktop.ini
+outputs/image-edits/
