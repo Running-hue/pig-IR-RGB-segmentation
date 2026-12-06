@@ -81,7 +81,7 @@ const assert=require('assert');
     await page.locator('#resultFolder').fill(dest);await page.locator('#loadResults').click();
     await page.waitForFunction(()=>state.rows.length===1&&!state.busy&&document.getElementById('workflow').hidden);
     const stale=await page.evaluate(async old=>{
-      const r=await fetch('/api/decide',{method:'POST',headers:{'Content-Type':'application/json','X-App-Token':TOKEN},body:JSON.stringify({dataset_id:old,id:state.current.id,revision:0,decision:'reject',notes:'stale'})});return r.status;
+      const r=await fetch('/api/decide',{method:'POST',headers:{'Content-Type':'application/json','X-App-Token':TOKEN,'X-Workspace-Id':workspaceId},body:JSON.stringify({dataset_id:old,id:state.current.id,revision:0,decision:'reject',notes:'stale'})});return r.status;
     },originalId);
     assert.equal(stale,400);
     await page.reload();await page.waitForFunction(()=>state.meta?.reviewed&&!state.busy);

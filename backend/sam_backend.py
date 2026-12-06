@@ -39,6 +39,7 @@ def default_prompts(mask):
 
 
 class SAMPredictor:
+    supports_multimask = True
     def __init__(self, device='auto'):
         if not ready():
             raise ValueError('SAM 2.1 官方代码或模型权重尚未准备好')
@@ -56,7 +57,7 @@ class SAMPredictor:
         self.lock = threading.RLock()
         self.checkpoint_sha256 = hashlib.sha256(CHECKPOINT.read_bytes()).hexdigest()
 
-    def predict(self, gray, prompts, key=None):
+    def predict(self, gray, prompts, key=None, *, multimask_output=False, candidate_selector=None):
         import numpy as np
         points = np.asarray(prompts.get('points',[]),dtype=np.float32)
         labels = np.asarray(prompts.get('labels',[]),dtype=np.int32)
@@ -85,8 +86,10 @@ class SAMPredictor:
             masks,scores,_ = self.predictor.predict(
                 point_coords=points if len(points) else None,
                 point_labels=labels if len(points) else None,
-                box=box, multimask_output=False)
-        selected = int(np.argmax(scores))
+                box=box, multimask_output=multimask_output)
+        selected = int(np.argmax(scores) if candidate_selector is None else candidate_selector(masks,scores))
+        if not 0 <= selected < len(masks):
+            raise ValueError('掩码候选编号无效')
         mask = (masks[selected] > 0).astype(np.uint8)*255
         self.last_raw_mask = mask.copy()
         # Remove detached predictions without shrinking or smoothing the pig boundary.
@@ -102,7 +105,7 @@ class SAMPredictor:
         return mask, {'model':'SAM 2.1 Hiera Base Plus', 'device':self.device,
                       'config': CONFIG, 'checkpoint_sha256':self.checkpoint_sha256,
                       'candidate_scores': [float(v) for v in scores],
-                      'multimask_output':False,
+                      'multimask_output':multimask_output,
                       'selected_candidate':selected, 'predicted_quality':float(scores[selected]),
                       'score_note':'模型内部预测质量分数，不是本数据上的实测分割准确率',
                       'postprocessing':'仅保留包含最多前景提示点的连通区域；不腐蚀、不填充遮挡孔洞',

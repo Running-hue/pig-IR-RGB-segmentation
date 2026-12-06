@@ -6,11 +6,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
+import socket
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 from .paths import FRONTEND_DIR, STATE_DIR
 from .workspace import Workspace
+from .sessions import WorkspaceSessions
+from .protocol import WORKSPACE_PROTOCOL
 
 STATIC_ASSETS = {
     '/css/styles.css': 'text/css; charset=utf-8',
@@ -19,8 +22,29 @@ STATIC_ASSETS = {
 }
 
 
-def make_handler(workspace, token):
+class WorkbenchHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Windows SO_REUSEADDR permits a second live server on the same port.
+        # Require exclusive ownership so a successful launch is unambiguous.
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.allow_reuse_address = False
+            self.allow_reuse_port = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def make_handler(workspace, token, *, initial_output=None):
+    sessions = WorkspaceSessions(workspace, initial_output=initial_output)
+
     class Handler(BaseHTTPRequestHandler):
+        workspace_sessions = sessions
+
+        def request_workspace(self, query=None):
+            session_id = self.headers.get('X-Workspace-Id')
+            if session_id is None and query is not None:
+                session_id = query.get('workspace_id', [None])[0]
+            return sessions.get(session_id)
+
         def log_message(self, fmt, *args):
             if args and str(args[0]).startswith('POST'):
                 super().log_message(fmt, *args)
@@ -42,17 +66,24 @@ def make_handler(workspace, token):
                 url = urlparse(self.path)
                 q = parse_qs(url.query)
                 if url.path == '/':
-                    page = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8').replace('__TOKEN__', token)
+                    page = ((FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
+                            .replace('__TOKEN__', token)
+                            .replace('__WORKSPACE_PROTOCOL__', WORKSPACE_PROTOCOL))
                     self.send(page.encode(), 'text/html; charset=utf-8')
+                elif url.path == '/api/status':
+                    self.send({'workspace_protocol': WORKSPACE_PROTOCOL})
                 elif url.path in STATIC_ASSETS:
                     asset = FRONTEND_DIR / url.path[1:]
                     self.send(asset.read_bytes(), STATIC_ASSETS[url.path])
                 elif url.path == '/api/captures':
+                    workspace = self.request_workspace(q)
                     self.send(workspace.listing())
                 elif url.path == '/api/job':
+                    workspace = self.request_workspace(q)
                     with workspace.lock:
                         self.send({'job':workspace.job,'export_job':workspace.export_job})
                 elif url.path in {'/api/frame','/api/image','/api/review.csv'}:
+                    workspace = self.request_workspace(q)
                     with workspace.lock:
                         dataset=workspace.require_dataset(q.get('dataset_id',[''])[0])
                         if url.path=='/api/frame':
@@ -81,6 +112,7 @@ def make_handler(workspace, token):
                 if not self.headers.get('Content-Type', '').startswith('application/json'):
                     raise ValueError('需要 JSON 请求')
                 payload = json.loads(self.rfile.read(length))
+                workspace = self.request_workspace()
                 if self.path=='/api/directories':
                     self.send(workspace.directories(payload.get('path')))
                 elif self.path=='/api/choose_directory':
@@ -94,11 +126,15 @@ def make_handler(workspace, token):
                     self.send(workspace.open_results(payload.get('output'),payload.get('source_override')))
                 elif self.path=='/api/batch/start':
                     self.send(workspace.start(payload))
-                elif self.path=='/api/batch/stop':
+                elif self.path=='/api/batch/retry':
+                    self.send(workspace.retry_incomplete(payload))
+                elif self.path in {'/api/batch/pause','/api/batch/resume','/api/batch/stop'}:
                     with workspace.lock:
                         if not workspace.job or payload.get('job_id')!=workspace.job['id']:
                             raise ValueError('任务已经切换，请刷新页面')
-                        self.send({'job':workspace.stop()})
+                        action={'/api/batch/pause':workspace.pause,'/api/batch/resume':workspace.resume,
+                                '/api/batch/stop':workspace.stop}[self.path]
+                        self.send({'job':action()})
                 elif self.path in {'/api/save','/api/generate','/api/sam_predict','/api/decide'}:
                     with workspace.lock:
                         workspace._idle()
@@ -111,7 +147,8 @@ def make_handler(workspace, token):
                             self.send(dataset.decide(payload))
                         else:
                             dataset.sam=workspace.get_model()
-                            self.send(dataset.predict_sam(payload))
+                            with workspace.inference_lock:
+                                self.send(dataset.predict_sam(payload))
                 else:
                     self.send({'error': '接口不存在'}, status=404)
             except (ValueError, KeyError, OSError, TypeError) as e:
@@ -122,18 +159,24 @@ def make_handler(workspace, token):
     return Handler
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--state',type=Path,default=STATE_DIR)
     parser.add_argument('--port', type=int, default=8768)
     parser.add_argument('--open', action='store_true')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     workspace=Workspace(args.state,initial_output=args.output)
     if args.source and args.output:
         workspace.open_results(str(args.output),str(args.source))
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(workspace, secrets.token_urlsafe(32)))
+    handler = make_handler(workspace, secrets.token_urlsafe(32), initial_output=args.output)
+    try:
+        server = WorkbenchHTTPServer(('127.0.0.1', args.port), handler)
+    except OSError as error:
+        if error.errno in {98, 48} or getattr(error, 'winerror', None) in {10048, 10013}:
+            parser.error(f'端口 {args.port} 已被其他服务占用。请先退出原服务，再重新启动；关闭网页不会退出后台服务。')
+        raise
     address = f'http://127.0.0.1:{server.server_port}'
     print(f'iToF 躯干分割工作台：{address}\n在浏览器选择原始目录，或打开已有成果目录。', flush=True)
     if args.open:
@@ -143,7 +186,5 @@ def main():
     except KeyboardInterrupt:
         print('\n分割工作台已停止；已保存进度保留。')
     finally:
-        workspace.stop()
-        if workspace.worker:
-            workspace.worker.join()
+        handler.workspace_sessions.close()
         server.server_close()

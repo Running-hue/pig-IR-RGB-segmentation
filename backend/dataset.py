@@ -15,6 +15,7 @@ from .geometry import (prepare_frame, write_geometry, validate_mask_region, RGB_
                        unverified_geometry, ImageProfileMismatch)
 from .records import load_failures, SUCCESS
 from .auto_review import VERSION as AUTO_REVIEW_VERSION
+from .job_progress import checkpoint_paths
 
 
 class Dataset:
@@ -37,6 +38,7 @@ class Dataset:
 
     def failures(self):
         paths=[self.output/name for name in ['segmentation_failures.json','batch_job.json','summary.json']]
+        paths.extend(checkpoint_paths(self.output))
         signature=tuple((p.stat().st_mtime_ns,p.stat().st_size) if p.is_file() else None for p in paths)
         if self._failure_cache is None or self._failure_cache[0]!=signature:
             self._failure_cache=(signature,load_failures(self.output,self.rows))

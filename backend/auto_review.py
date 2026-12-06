@@ -124,6 +124,9 @@ def screen_mask(mask, stats, geometry, info, camera_type, support=None):
             reasons.append('掩码包含多个分离区域')
         if edge_fraction > .10:
             reasons.append('掩码明显接触图像边缘')
+        target=info.get('itof_target')
+        if camera_type=='itof' and target and target.get('status')!='consistent':
+            reasons.append('中央目标多种自动提示结果不一致，自动重试后仍需复核')
         if support:
             if support.get('error'):
                 reasons.append(support['error'])

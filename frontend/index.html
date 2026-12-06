@@ -4,8 +4,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>猪体分割工作台</title>
 <meta name="app-token" content="__TOKEN__">
+<meta name="workspace-protocol" content="__WORKSPACE_PROTOCOL__">
 <link rel="stylesheet" href="/css/styles.css">
 <header><div class="headerIdentity"><h1>猪体分割与复核</h1><div id="source" class="muted path">选择原始目录开始分割，或打开已有成果</div></div><div class="headerActions"><button id="newBatch">新建分割任务</button><button id="openResults">打开成果目录</button><button id="reviewCurrent" hidden>查看当前成果</button><button id="recordsOpen" hidden>分割记录</button><button id="exportOpen" hidden>导出筛选成果</button><a id="csvExport" download="分割成果筛选记录.csv" hidden>下载筛选记录 CSV</a><div id="counts" class="muted"></div></div></header>
+<div id="serviceNotice" class="serviceNotice" role="alert" hidden>旧版服务仍在运行，所有窗口仍共用原任务。重新打开启动器只会打开网页，不会重启旧服务。请先完成或停止当前任务，再关闭原服务并重新启动，随后刷新所有页面。</div>
 <section id="workflow">
 <div id="currentDataset" hidden></div>
 <div id="newBatchForm"><h2>从原始数据开始分割</h2><small>选择 iToF、双目或包含多种相机的原始目录和成果保存位置。模型在本机运行，完成后进入成果复核。</small>
@@ -23,7 +25,7 @@
 <div class="flowActions"><button id="loadResults" class="primary">载入成果并复核</button><button id="flowOpenResults">返回当前成果</button></div></div></div>
 <div id="flowMessage" role="status"></div>
 </section>
-<section id="jobPanel" hidden><div class="jobLine"><div id="jobText"></div><div class="headerActions"><button id="stopBatch">停止任务</button><button id="enterReview" class="primary" hidden>进入成果复核</button></div></div><progress id="jobProgress" max="1" value="0"></progress><details id="jobErrorDetails" hidden><summary>查看失败记录</summary><div id="jobErrors"></div></details></section>
+<section id="jobPanel" hidden><div class="jobLine"><div class="jobInfo"><div id="jobText"></div><div id="jobTiming" aria-label="分割耗时估算" title="根据本批任务已用时间和已处理采集数量估算，会随处理速度更新；暂停时间不计入。"><span>已用时 <strong id="jobElapsed">—</strong></span><span>预计剩余时间 <strong id="jobRemaining">估算中</strong></span></div></div><div class="headerActions"><button id="pauseBatch">暂停任务</button><button id="stopBatch">停止任务</button><button id="retryBatch" hidden>重试未完成采集</button><button id="enterReview" class="primary" hidden>进入成果复核</button></div></div><progress id="jobProgress" max="1" value="0"></progress><details id="jobErrorDetails" hidden><summary>查看失败记录</summary><div id="jobErrors"></div></details></section>
 <div id="emptyHint"><h2>先选择一个文件夹</h2><p>新数据点击“新建分割任务”；已有分割结果点击“打开成果目录”。</p></div>
 <div class="shell" id="editor" hidden>
 <aside class="left">
@@ -55,11 +57,11 @@
 <details class="reviewHelp"><summary>躯干标注说明</summary><div class="hint">目标是<strong>可见躯干</strong>。去掉头、耳、尾、腿和背景；遮挡处沿可见边界描画，不补出被挡住的身体。<span id="inputReviewHint">当前在红外底图上修正掩码，RGB 仅作部位参考。</span></div></details>
 <div class="preview"><button id="rgbBtn" title="放大 RGB 参考图"><img id="rgb" alt="RGB 参考"><small id="referenceLabel">RGB 参考 ↗</small></button><button id="depthBtn" title="放大深度预览"><img id="depth" alt="深度预览"><small id="depthLabel">深度预览 ↗</small></button></div></section>
 <section class="reviewSection"><div class="sectionTitle">当前结果</div><div id="stats">—</div><details id="warningDetails" class="reviewWarnings" hidden><summary id="warningSummary">复核提醒</summary><div id="warn"></div></details></section>
-<label class="headField">图中的头侧方向<select id="head"><option value="unknown">尚未记录</option><option value="left">左侧</option><option value="right">右侧</option><option value="up">上侧</option><option value="down">下侧</option></select></label>
+<label class="headField">图中的头侧方向<select id="head"><option value="unknown">尚未记录</option><option value="left" selected>左侧</option><option value="right">右侧</option><option value="up">上侧</option><option value="down">下侧</option></select></label>
 <label>备注<textarea id="notes" placeholder="如：尾根待修、左侧被栏杆遮挡"></textarea></label>
 <section class="reviewSection"><div class="sectionHeading"><div class="sectionTitle">成果筛选</div><div id="decisionState">未筛选</div></div><div class="decisionButtons"><button id="keepResult">保留</button><button id="rejectResult">淘汰</button><button id="unsureResult">待定</button></div><small class="decisionHelp">淘汰请写备注；筛选与掩码确认分别记录。</small></section>
 <div class="restoreActions"><button id="restore">恢复自动初稿到画布</button><button id="generate">生成 GrabCut 初稿</button></div>
-<div class="saveGroup"><small>确认前检查躯干边界、头尾截断与复核提醒。</small><button id="save">保存修正，稍后确认</button><label class="autoNextField"><input id="autoNext" type="checkbox">确认保存后自动切换下一张</label><button id="approve" class="primary">确认合格并保存</button></div>
+<div class="saveGroup"><small>确认前检查躯干边界、头尾截断与复核提醒。Enter 确认保存；绘制多边形时先闭合。</small><button id="save">保存修正，稍后确认</button><label class="autoNextField"><input id="autoNext" type="checkbox">确认保存后自动切换下一张</label><button id="approve" class="primary" title="Enter：确认合格并保存">确认合格并保存</button></div>
 </aside></div>
 <dialog id="previewDialog"><button id="closePreview" style="float:right">关闭</button><img id="largePreview" alt="放大参考图"></dialog>
 <dialog id="exportDialog"><div class="caption"><strong>导出筛选后的分割成果</strong><button id="exportClose">关闭</button></div>

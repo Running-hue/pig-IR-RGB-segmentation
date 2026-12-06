@@ -1,12 +1,33 @@
 // Canvas editing, mask review progress and capture-list filters.
 const TOKEN=document.querySelector('meta[name="app-token"]').content;
+const WINDOW_SESSIONS_SUPPORTED=document.querySelector('meta[name="workspace-protocol"]')?.content==='window-sessions-v1';
+document.getElementById('serviceNotice').hidden=WINDOW_SESSIONS_SUPPORTED;
+let workspaceId=null;
+const workspaceReady=(async()=>{
+  let candidate;
+  try{candidate=sessionStorage.getItem('workspace-id')}catch{}
+  if(!/^[a-zA-Z0-9_-]{16,80}$/.test(candidate||''))candidate=crypto.randomUUID();
+  // A duplicated tab may inherit sessionStorage. Claim a live-window lock so it
+  // gets its own workspace, while a refresh can reuse the original session.
+  if(navigator.locks){
+    await new Promise((resolve,reject)=>{
+      const claim=()=>navigator.locks.request('pig-workspace-'+candidate,{ifAvailable:true},lock=>{
+        if(!lock){candidate=crypto.randomUUID();return claim()}
+        workspaceId=candidate;resolve();return new Promise(()=>{});
+      }).catch(reject);
+      claim();
+    });
+  }else workspaceId=candidate;
+  try{sessionStorage.setItem('workspace-id',workspaceId)}catch{}
+})();
 const $=id=>document.getElementById(id);
 const state={rows:[],current:null,meta:null,tool:'brush',view:'overlay',dirty:false,maskDirty:false,draw:false,points:[],undo:[],redo:[],busy:false,loadSeq:0,samPoints:[],samBox:null,samStart:null,samPredictionId:null,datasetId:null,jobActive:false,exportActive:false,cameraFilter:'all'};
 const mc=$('mask').getContext('2d',{willReadFrequently:true}),bc=$('base').getContext('2d'),pc=$('paint').getContext('2d');
 let renderPending=false;
 function message(text,error=false){$('message').textContent=text;$('message').classList.toggle('error',error)}
-async function api(path,data){if(!data&&path.startsWith('/api/frame?'))path+='&dataset_id='+encodeURIComponent(state.datasetId||'');const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json','X-App-Token':TOKEN},body:JSON.stringify({dataset_id:state.datasetId,...data})}:{});const value=await res.json();if(!res.ok)throw Error(value.error||'操作失败');return value}
-function imageURL(id,kind){return '/api/image?id='+encodeURIComponent(id)+'&kind='+kind+'&dataset_id='+encodeURIComponent(state.datasetId||'')+'&v='+Date.now()}
+function workspaceURL(path){return path+(path.includes('?')?'&':'?')+'workspace_id='+encodeURIComponent(workspaceId)}
+async function api(path,data){await workspaceReady;if(!WINDOW_SESSIONS_SUPPORTED&&['/api/batch/start','/api/open_results'].includes(path))throw Error('旧版服务仍在运行；请先完成或停止当前任务，关闭原服务并重新启动后刷新页面，才能使用独立窗口。');if(!data&&path.startsWith('/api/frame?'))path+='&dataset_id='+encodeURIComponent(state.datasetId||'');const headers={'X-Workspace-Id':workspaceId};const res=await fetch(path,data?{method:'POST',headers:{...headers,'Content-Type':'application/json','X-App-Token':TOKEN},body:JSON.stringify({dataset_id:state.datasetId,...data})}:{headers});const value=await res.json();if(!res.ok)throw Error(value.error||'操作失败');return value}
+function imageURL(id,kind){return workspaceURL('/api/image?id='+encodeURIComponent(id)+'&kind='+kind+'&dataset_id='+encodeURIComponent(state.datasetId||'')+'&v='+Date.now())}
 function loadImage(url){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(Error('图片读取失败'));img.src=url})}
 const names={failed:'分割失败',pending:'未生成',draft:'待复核',corrected:'待确认',reviewed:'已确认'};
 const decisionNames={pending:'未筛选',keep:'已保留',reject:'已淘汰',unsure:'待定'};
@@ -21,21 +42,37 @@ function renderMaskProgress(){
     if(kind==='unknown'&&!rows.length)continue;
     const generated=rows.filter(r=>['draft','corrected','reviewed'].includes(r.status));
     const reviewed=generated.filter(r=>r.reviewed);
+    const pigs=new Map();
+    for(const row of generated)pigs.set(row.pig_id,(pigs.get(row.pig_id)??true)&&!!row.reviewed);
+    const reviewedPigs=[...pigs.values()].filter(Boolean).length;
     totalGenerated+=generated.length;totalReviewed+=reviewed.length;
     const group=document.createElement('div');group.className='cameraProgress';group.dataset.camera=kind;
     const text=document.createElement('div');text.className='cameraProgressText';text.id=kind+'MaskProgressText';
     const name=document.createElement('strong');name.textContent=label+'：';
-    const count=document.createElement('span');count.textContent=`${reviewed.length} / ${generated.length}`;
-    text.append(name,count);
+    const heads=document.createElement('span');heads.textContent=`${reviewedPigs} / ${pigs.size} 头，`;
+    const count=document.createElement('span');count.textContent=`${reviewed.length} / ${generated.length} 条`;
+    text.append(name,heads,count);
     const progress=document.createElement('progress');progress.id=kind+'MaskProgress';progress.max=Math.max(1,generated.length);progress.value=reviewed.length;
     progress.setAttribute('aria-label',label+'掩码复核进度');
-    progress.setAttribute('aria-valuetext',generated.length?`${reviewed.length} / ${generated.length} 已确认`:'暂无已生成掩码');
-    group.title=`${label} · 已生成 ${generated.length} · 已确认 ${reviewed.length} · 待复核 ${generated.length-reviewed.length}`;
+    progress.setAttribute('aria-valuetext',generated.length?`${reviewedPigs} / ${pigs.size} 头，${reviewed.length} / ${generated.length} 条已确认`:'暂无已生成掩码');
+    group.title=`${label} · 已完成复核 ${reviewedPigs} / ${pigs.size} 头（同一耳标已生成的掩码全部确认） · 已生成 ${generated.length} 条 · 已确认 ${reviewed.length} 条 · 待复核 ${generated.length-reviewed.length} 条`;
     group.append(text,progress);frag.append(group);
   }
   $('maskProgressText').textContent=`${totalReviewed} / ${totalGenerated}`;
   $('cameraMaskProgress').replaceChildren(frag);
 }
+let listCenterFrame=0;
+function centerCurrentCapture(){
+  cancelAnimationFrame(listCenterFrame);
+  listCenterFrame=requestAnimationFrame(()=>{
+    const list=$('list'),card=list.querySelector('.frame.current');
+    if(!card||!list.clientHeight)return;
+    const listBounds=list.getBoundingClientRect(),cardBounds=card.getBoundingClientRect();
+    // Scroll only the capture list, keeping the image and page in place.
+    list.scrollTop+=cardBounds.top-listBounds.top-list.clientTop+(cardBounds.height-list.clientHeight)/2;
+  });
+}
+new ResizeObserver(centerCurrentCapture).observe($('list'));
 function renderList(){
   const cameraKinds=new Set(state.rows.map(r=>r.camera_type||'unknown'));
   if(state.cameraFilter!=='all'&&!cameraKinds.has(state.cameraFilter))state.cameraFilter='all';
@@ -44,7 +81,7 @@ function renderList(){
   for(const r of rows){
     const b=document.createElement('button');b.className='frame'+(r.id===state.current?.id?' current':'');b.dataset.id=r.id;
     const line=document.createElement('span');line.className='line';const label=document.createElement('span');label.textContent='耳标 '+r.pig_id;
-    const status=document.createElement('span');status.textContent=(r.decision&&r.decision!=='pending'?(r.decision_source==='automatic'?'自动':'')+decisionNames[r.decision]+' · ':'')+(names[r.status]||'未生成');status.className='pill '+r.status;line.append(label,status);
+    const status=document.createElement('span');status.textContent=(r.decision&&r.decision!=='pending'?(r.decision_source==='automatic'?'自动':'')+decisionNames[r.decision]+' · ':'')+(names[r.status]||'未生成');status.className='pill '+r.status;status.dataset.decision=r.decision||'pending';line.append(label,status);
     const sub=document.createElement('small');sub.className='frameSub';const badge=document.createElement('span');badge.className='cameraBadge '+(r.camera_type||'unknown');badge.textContent=cameraLabel(r);badge.title=r.camera_name||'按采集目录识别';const time=document.createElement('span');time.className='captureTime';time.textContent=r.capture_id;time.title=r.capture_id;sub.append(badge,time);b.append(line,sub);b.onclick=()=>openFrame(r);frag.append(b);
   }
   $('list').replaceChildren(frag);
@@ -55,6 +92,7 @@ function renderList(){
   renderMaskProgress();
   const cameraTotal=state.cameraFilter==='all'?total:state.rows.filter(r=>(r.camera_type||'unknown')===state.cameraFilter).length;
   $('visibleCount').textContent=`${rows.length} / ${cameraTotal} 条`;
+  centerCurrentCapture();
 }
 $('cameraFilter').onchange=()=>{if(state.busy){$('cameraFilter').value=state.cameraFilter;return}state.cameraFilter=$('cameraFilter').value;renderList()};
 $('filterToggle').onclick=()=>{
@@ -137,7 +175,7 @@ async function openFrame(row){
   if(state.dirty&&!window.confirm('当前修改尚未保存，是否放弃修改并切换？'))return;
   state.current=row;state.meta=null;state.dirty=false;state.maskDirty=false;state.points=[];state.samPoints=[];state.samBox=null;state.samStart=null;state.samPredictionId=null;state.undo=[];state.redo=[];
   for(const [canvas,ctx]of [[$('base'),bc],[$('paint'),pc],[$('mask'),mc]])ctx.clearRect(0,0,canvas.width,canvas.height);
-  $('title').textContent='耳标 '+row.pig_id;$('capture').textContent=row.capture_id+' · '+cameraLabel(row);$('geometryNote').textContent='';$('notes').value='';$('head').value='unknown';$('stats').textContent='—';$('warningDetails').hidden=true;
+  $('title').textContent='耳标 '+row.pig_id;$('capture').textContent=row.capture_id+' · '+cameraLabel(row);$('geometryNote').textContent='';$('notes').value='';$('head').value='left';$('stats').textContent='—';$('warningDetails').hidden=true;
   for(const id of ['rgb','depth'])$(id).removeAttribute('src');$('rgbBtn').hidden=true;$('depthBtn').hidden=true;
   renderList();controls(true);const seq=++state.loadSeq;
   try{
@@ -149,7 +187,7 @@ async function openFrame(row){
     for(const id of ['base','paint','mask']){$(id).width=meta.width;$(id).height=meta.height}
     bc.drawImage(base,0,0);mc.drawImage(mask,0,0);
     $('title').textContent='耳标 '+row.pig_id;$('capture').textContent=row.capture_id+' · '+cameraLabel(row)+' · '+(meta.input_mode==='rgb'?'RGB':'红外')+' · '+meta.width+'×'+meta.height;
-    $('head').value=meta.head_side||'unknown';$('notes').value=meta.notes||'';
+    $('head').value=['left','right','up','down'].includes(meta.head_side)?meta.head_side:'left';$('notes').value=meta.notes||'';
     if(meta.review_only)view('original');
     reviewInputUI(meta);readStats(meta);renderList();fit();render();
     $('warningDetails').open=false;
@@ -203,4 +241,19 @@ function step(delta){const rows=visibleRows(),index=rows.findIndex(r=>r.id===sta
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('search').oninput=renderList;$('filter').onchange=renderList;
 for(const [button,img] of [['rgbBtn','rgb'],['depthBtn','depth']])$(button).onclick=()=>{if(!state.current)return;$('largePreview').src=$(img).src;$('previewDialog').showModal()};$('closePreview').onclick=()=>$('previewDialog').close();
 window.addEventListener('beforeunload',e=>{if(state.dirty){e.preventDefault();e.returnValue=''}});
-document.addEventListener('keydown',e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||document.querySelector('dialog[open]')||state.busy||state.jobActive)return;if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();return}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save(false);return}if(e.key==='Escape'){state.points=[];schedule()}else if(e.key==='Enter'&&state.points.length){e.preventDefault();finishPolygon()}else if(e.key.toLowerCase()==='b')tool('brush');else if(e.key.toLowerCase()==='e')tool('erase');else if(e.key==='ArrowLeft')step(-1);else if(e.key==='ArrowRight')step(1)});
+document.addEventListener('keydown',e=>{
+  if(e.defaultPrevented||e.isComposing||e.target.isContentEditable||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||document.querySelector('dialog[open]')||state.busy||state.jobActive||state.exportActive)return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();return}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save(false);return}
+  if(e.key==='Escape'){state.points=[];schedule()}
+  else if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey){
+    e.preventDefault();
+    if(e.repeat||state.draw||state.samStart)return;
+    if(state.points.length)finishPolygon();
+    else if(!$('approve').disabled)$('approve').click();
+  }
+  else if(e.key.toLowerCase()==='b')tool('brush');
+  else if(e.key.toLowerCase()==='e')tool('erase');
+  else if(e.key==='ArrowLeft')step(-1);
+  else if(e.key==='ArrowRight')step(1);
+});

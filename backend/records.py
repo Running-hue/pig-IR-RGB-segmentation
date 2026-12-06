@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import re
+from .job_progress import load_job
 
 CAMERA_LABELS={'itof':'iToF','stereo':'双目','unknown':'未识别'}
 SUCCESS={'draft','corrected','reviewed'}
@@ -36,8 +37,12 @@ def load_failures(output,rows):
     output=Path(output);by_rel={r['relative_dir']:r for r in rows};found={}
     for filename in ['segmentation_failures.json','batch_job.json','summary.json']:
         path=output/filename
-        if not path.is_file():continue
-        data=json.loads(path.read_text())
+        if filename=='batch_job.json':
+            data=load_job(output)
+            if data is None:continue
+        else:
+            if not path.is_file():continue
+            data=json.loads(path.read_text())
         entries=data.get('records',[]) if filename=='segmentation_failures.json' else data.get('errors',[])
         for item in entries:
             rel=item.get('relative_dir','');error=str(item.get('error',''))

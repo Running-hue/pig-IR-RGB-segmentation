@@ -33,5 +33,5 @@ print(json.dumps({'root':str(root),'url':'http://127.0.0.1:8795'}),flush=True)
 try:server.serve_forever()
 except KeyboardInterrupt:pass
 finally:
-    if workspace.export_worker:workspace.export_worker.join(timeout=15)
+    server.RequestHandlerClass.workspace_sessions.close()
     server.server_close();shutil.rmtree(root)

@@ -8,7 +8,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from backend.app import make_handler
+from backend.app import WorkbenchHTTPServer, make_handler
 from backend.workspace import Workspace
 
 
@@ -48,6 +48,8 @@ class StaticAssetsTests(unittest.TestCase):
             self.assertIn('text/html', response.headers['Content-Type'])
         self.assertIn('asset-test-token', page)
         self.assertNotIn('__TOKEN__', page)
+        self.assertIn('window-sessions-v1', page)
+        self.assertNotIn('__WORKSPACE_PROTOCOL__', page)
         parser = PageAssets()
         parser.feed(page)
         self.assertEqual(len(parser.urls), 3)
@@ -62,6 +64,20 @@ class StaticAssetsTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(HTTPError) as caught:
                 urlopen(self.address + path, timeout=5)
             self.assertEqual(caught.exception.code, 404)
+
+    def test_running_process_advertises_window_session_protocol(self):
+        import json
+        with urlopen(self.address + '/api/status', timeout=5) as response:
+            self.assertEqual(json.load(response), {'workspace_protocol': 'window-sessions-v1'})
+
+    def test_workbench_cannot_start_on_an_already_listening_port(self):
+        with self.assertRaises(OSError):
+            WorkbenchHTTPServer(self.server.server_address, self.server.RequestHandlerClass)
+
+    def test_exclusive_workbench_blocks_a_second_standard_http_server(self):
+        with WorkbenchHTTPServer(('127.0.0.1', 0), self.server.RequestHandlerClass) as server:
+            with self.assertRaises(OSError):
+                ThreadingHTTPServer(server.server_address, self.server.RequestHandlerClass)
 
 
 if __name__ == '__main__':

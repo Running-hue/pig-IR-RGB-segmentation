@@ -45,5 +45,5 @@ try:
     with patch('backend.sam_backend.ready',return_value=True):server.serve_forever()
 except KeyboardInterrupt:pass
 finally:
-    if workspace.export_worker:workspace.export_worker.join(timeout=15)
+    server.RequestHandlerClass.workspace_sessions.close()
     server.server_close();shutil.rmtree(root)

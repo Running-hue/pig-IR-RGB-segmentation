@@ -10,6 +10,7 @@
 | [USAGE.md](USAGE.md) | 分割、筛选、分相机掩码复核、保存与导出操作 |
 | [TESTING.md](TESTING.md) | 单元测试、浏览器回归和临时测试产物 |
 | [AUTOMATIC_COMPARISON.md](AUTOMATIC_COMPARISON.md) | 自动分割与筛选开关的实验对照记录 |
+| [ITOF_AUTOMATION.md](ITOF_AUTOMATION.md) | 中央目标 iToF 深度提示、48 张真实对照、邻猪误分修复和效果评估边界 |
 
 首次使用先看部署和使用指南，修改代码先看架构和测试说明。查最近改动请看变更日志。
 

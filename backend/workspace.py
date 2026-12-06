@@ -10,6 +10,8 @@ import secrets
 import shutil
 import tempfile
 import threading
+import time
+import traceback
 
 from .core import atomic_bytes, atomic_json, discover, stamp, validate_output, input_mode
 from .geometry import RGB_VERSION, calibration_metadata
@@ -17,9 +19,12 @@ from .records import SUCCESS
 from .dataset import Dataset
 from .paths import PROJECT_ROOT
 from .auto_review import VERSION as AUTO_REVIEW_VERSION
+from .itof_target import VERSION as ITOF_TARGET_VERSION
+from .job_progress import load_job, save_job
 
 
 EXPORT_SCOPES = {'keep', 'keep_reviewed', 'reject', 'unsure', 'pending', 'all'}
+ACTIVE_JOB_STATUSES = {'running', 'pausing', 'paused', 'stopping'}
 
 
 def folder_name(value):
@@ -105,6 +110,8 @@ class Workspace:
         self.dataset=None
         self.lock=threading.RLock()
         self.model_lock=threading.Lock()
+        self.inference_lock=threading.Lock()
+        self.output_lock=threading.Lock()
         self.model=None
         self.model_factory=model_factory
         self.processor=processor
@@ -113,6 +120,8 @@ class Workspace:
         self.export_job=None
         self.export_worker=None
         self.stop_event=threading.Event()
+        self.job_condition=threading.Condition(self.lock)
+        self.pause_started=None
         if self.settings_file.is_file():
             try:
                 self.settings=json.loads(self.settings_file.read_text())
@@ -132,7 +141,7 @@ class Workspace:
     def _idle(self):
         if self.export_job and self.export_job['status']=='running':
             raise ValueError('正在导出筛选成果，请等待导出完成后再编辑或切换目录')
-        if self.job and self.job['status'] in {'running','stopping'}:
+        if self.job and self.job['status'] in ACTIVE_JOB_STATUSES:
             raise ValueError('分割任务正在运行，请等待完成或先点击停止后再切换目录')
 
     def require_dataset(self, dataset_id):
@@ -250,10 +259,9 @@ class Workspace:
             self._idle()
             self.dataset=dataset
             self.job=None
-            job_file=output/'batch_job.json'
-            if job_file.is_file():
-                saved_job=json.loads(job_file.read_text())
-                if saved_job.get('status') in {'running','stopping'}:
+            saved_job=load_job(output)
+            if saved_job is not None:
+                if saved_job.get('status') in ACTIVE_JOB_STATUSES:
                     saved_job.update(status='interrupted',current='上次服务已结束；已完成成果保留。未完成采集可在工作台逐张分割，或新建任务。')
                 saved_job.update(output=str(output),source=str(source))
                 self.job=saved_job
@@ -287,7 +295,7 @@ class Workspace:
             raise ValueError('原始目录没有所选模式的数据；RGB 需要 color.png，红外需要红外和深度文件')
         if not ready():
             raise ValueError('本机SAM权重或官方代码缺失，请先恢复模型文件')
-        with self.lock:
+        with self.lock, self.output_lock:
             self._idle()
             if output.exists() and (not output.is_dir() or any(output.iterdir())):
                 raise ValueError('成果目录已有文件。请换一个文件夹名；查看已有成果请使用“打开成果目录”')
@@ -295,19 +303,66 @@ class Workspace:
             atomic_json(output/'dataset.json',{'source':str(source),'output':str(output),'backend':'sam2',
                         'frames':rows,'created_at':stamp(),'workflow':'browser_batch','input_mode':mode,
                         'geometry_version':RGB_VERSION if mode=='rgb' else None,
+                        **({'itof_optimization':ITOF_TARGET_VERSION} if automatic and mode=='infrared' and any(r.get('camera_type')=='itof' for r in rows) else {}),
                         **({'automatic_review':AUTO_REVIEW_VERSION} if automatic else {})})
             self.dataset=Dataset(source,output,rows=rows,mode=mode)
             self.settings.update(last_source=str(source),last_output=str(output),last_parent=str(parent),last_input_mode=mode,last_automatic=automatic)
             self._remember()
             self.stop_event.clear()
+            self.pause_started=None
             self.job={'id':secrets.token_hex(8),'status':'running','done':0,'success':0,'failed':0,
                       'total':len(rows),'current':'正在加载SAM模型','output':str(output),
-                      'source':str(source),'input_mode':mode,'started_at':stamp(),'errors':[]}
+                      'source':str(source),'input_mode':mode,'started_at':stamp(),'paused_seconds':0,'errors':[]}
             if automatic:
                 self.job['screening'] = {'keep': 0, 'reject': 0, 'unsure': 0, 'refined': 0}
+            self._start_worker(self.dataset)
+            return self.listing()
+
+    def _start_worker(self,dataset,rows=None):
+        try:
             self._persist_job()
-            self.worker=threading.Thread(target=self._run,args=(self.dataset,),daemon=False)
-            self.worker.start()
+        except Exception as error:
+            self._fail_job(error)
+            raise
+        self.worker=threading.Thread(target=self._run,args=(dataset,rows),daemon=False)
+        self.worker.start()
+
+    def _fail_job(self,error):
+        self.job.update(status='failed',current='任务已中断：'+str(error),error=str(error))
+
+    def retry_incomplete(self,payload):
+        with self.lock:
+            self._idle()
+            dataset=self.require_dataset(payload.get('dataset_id'))
+            if not self.job or payload.get('job_id')!=self.job['id']:
+                raise ValueError('任务已经切换，请刷新页面')
+            if self.job['status'] not in {'failed','interrupted'} or (self.worker and self.worker.is_alive()):
+                raise ValueError('只有异常中断的任务可以重试未完成采集；已停止的任务不能继续')
+            completed=[];pending=[]
+            for row in dataset.rows:
+                meta=dataset.metadata(row)
+                if meta['status'] in SUCCESS:
+                    completed.append(meta)
+                else:
+                    pending.append(row)
+            if not pending:
+                raise ValueError('全部采集已有分割成果，无需重新分割')
+            previous=copy.deepcopy(self.job)
+            self.job={'id':secrets.token_hex(8),'status':'running','done':len(completed),
+                      'success':len(completed),'failed':0,'total':len(dataset.rows),
+                      'initial_done':len(completed),'current':'正在恢复未完成采集',
+                      'output':str(dataset.output),'source':str(dataset.source),'input_mode':dataset.input_mode,
+                      'started_at':stamp(),'paused_seconds':0,'errors':[],
+                      'previous_attempts':[*previous.pop('previous_attempts',[]),previous]}
+            if dataset.automatic:
+                self.job['screening']={'keep':0,'reject':0,'unsure':0,'refined':0}
+                for meta in completed:
+                    decision=meta.get('decision')
+                    self.job['screening'][decision if decision in {'keep','reject','unsure'} else 'unsure']+=1
+                    support=(meta.get('automatic_review') or {}).get('rgb_support') or {}
+                    self.job['screening']['refined']+=int(bool(support.get('applied')))
+            self.stop_event.clear();self.pause_started=None
+            self._start_worker(dataset,pending)
             return self.listing()
 
     def get_model(self):
@@ -321,22 +376,38 @@ class Workspace:
             return self.model
 
     def _persist_job(self):
-        atomic_json(Path(self.job['output'])/'batch_job.json',self.job)
+        save_job(self.job['output'],self.job)
 
-    def _run(self, dataset):
+    def _finish_pause(self):
+        if self.pause_started is not None:
+            self.job['paused_seconds']=self.job.get('paused_seconds',0)+max(0,time.monotonic()-self.pause_started)
+            self.pause_started=None
+        self.job.pop('paused_at',None)
+
+    def _wait_for_job(self,row):
+        with self.job_condition:
+            if self.job['status']=='pausing' and not self.stop_event.is_set():
+                self.job.update(status='paused',current='任务已暂停，可继续处理剩余采集',paused_at=stamp())
+                self.pause_started=time.monotonic()
+                self._persist_job()
+                self.job_condition.notify_all()
+            while self.job['status']=='paused' and not self.stop_event.is_set():
+                self.job_condition.wait()
+            if self.stop_event.is_set():
+                return False
+            self.job['current']=f"猪 {row['pig_id']} / {row['capture_id']}"
+            return True
+
+    def _run(self, dataset, rows=None):
+        model_loaded=False
         try:
             from .sam_batch import segment_frame
             model=self.get_model()
-            for row in dataset.rows:
-                if self.stop_event.is_set():
-                    break
-                with self.lock:
-                    self.job['current']=f"猪 {row['pig_id']} / {row['capture_id']}"
+            model_loaded=True
+            for row in dataset.rows if rows is None else rows:
                 try:
-                    if self.processor:
-                        self.processor(row,dataset.output,model)
-                    else:
-                        segment_frame(row, dataset.output, model, mode=dataset.input_mode, automatic=dataset.automatic)
+                    if not self._segment_row(row,dataset,model,segment_frame):
+                        break
                     with self.lock:
                         self.job['success']+=1
                 except Exception as e:
@@ -359,19 +430,26 @@ class Workspace:
                 self.job['current']='分割结束' if self.job['status']=='completed' else '已停止；已完成成果保留'
         except Exception as e:
             with self.lock:
-                for row in dataset.rows:
-                    if dataset.metadata(row)['status'] not in SUCCESS:
-                        dataset.record_failure(row,e,stage='batch')
-                self.job['status']='failed'
-                self.job['current']=str(e)
-                self.job['error']=str(e)
-                if dataset.automatic:
-                    self.job['screening']['unsure'] = sum(dataset.metadata(row).get('decision') == 'unsure' for row in dataset.rows)
+                # Set the terminal state before any further filesystem access.
+                self._fail_job(e)
+                traceback.print_exc()
+                if not model_loaded:
+                    try:
+                        for row in dataset.rows:
+                            if dataset.metadata(row)['status'] not in SUCCESS:
+                                dataset.record_failure(row,e,stage='batch')
+                        if dataset.automatic:
+                            self.job['screening']['unsure']=sum(dataset.metadata(row).get('decision')=='unsure' for row in dataset.rows)
+                    except Exception as record_error:
+                        self.job['error']+='；失败记录保存失败：'+str(record_error)
+                        traceback.print_exc()
         finally:
             with self.lock:
+                if self.job['status'] in ACTIVE_JOB_STATUSES:
+                    self._fail_job('后台处理线程异常退出，请重试未完成采集')
+                self._finish_pause()
                 self.job['finished_at']=stamp()
-                self._persist_job()
-                atomic_json(dataset.output/'summary.json',{
+                summary=lambda:atomic_json(dataset.output/'summary.json',{
                     'model':'SAM 2.1 Hiera Base Plus','requested':len(dataset.rows),
                     'masks':self.job['success'],'errors':self.job['errors'],
                     'status':self.job['status'],'reviewed':0,
@@ -380,15 +458,64 @@ class Workspace:
                     'screening':self.job.get('screening'),
                     'algorithm_note':('SAM 分割后做质量筛选。双目红外使用同帧 RGB 掩码辅助修正。' if dataset.automatic
                                       else '每帧临时计算 GrabCut 候选供 SAM 提示。所有结果待人工复核。')})
+                saves=[self._persist_job,summary]
                 if dataset.automatic:
-                    atomic_bytes(dataset.output/'自动筛选记录.csv', self.csv(dataset.dataset_id))
+                    saves.append(lambda:atomic_bytes(dataset.output/'自动筛选记录.csv',self.csv(dataset.dataset_id)))
+                save_failed=False
+                for save in saves:
+                    try:save()
+                    except Exception as error:
+                        save_failed=True
+                        self._fail_job('任务记录保存失败：'+str(error))
+                        traceback.print_exc()
+                if save_failed:
+                    try:self._persist_job()
+                    except Exception:traceback.print_exc()
+                self.job_condition.notify_all()
+
+    def _segment_row(self,row,dataset,model,segment_frame):
+        # Wait for pause outside the shared model lock, so other windows can run.
+        while self._wait_for_job(row):
+            with self.inference_lock:
+                with self.lock:
+                    if self.job['status']!='running' or self.stop_event.is_set():
+                        continue
+                if self.processor:
+                    self.processor(row,dataset.output,model)
+                else:
+                    segment_frame(row,dataset.output,model,mode=dataset.input_mode,automatic=dataset.automatic)
+                return True
+        return False
+
+    def pause(self):
+        with self.lock:
+            if not self.job or self.job['status'] not in {'running','pausing','paused'}:
+                raise ValueError('当前任务无法暂停，任务可能已结束或正在停止')
+            if self.job['status']=='running':
+                self.job.update(status='pausing',current='正在暂停，当前一条采集处理完成后暂停')
+                self._persist_job()
+            return copy.deepcopy(self.job)
+
+    def resume(self):
+        with self.job_condition:
+            if not self.job or self.job['status']!='paused' or self.stop_event.is_set():
+                raise ValueError('只有已暂停的任务可以继续；已停止或已结束的任务不能继续')
+            self._finish_pause()
+            self.job.update(status='running',current='正在继续分割')
+            try:
+                self._persist_job()
+            finally:
+                self.job_condition.notify_all()
+            return copy.deepcopy(self.job)
 
     def stop(self):
-        with self.lock:
-            if self.job and self.job['status']=='running':
+        with self.job_condition:
+            if self.job and self.job['status'] in ACTIVE_JOB_STATUSES:
                 self.stop_event.set()
+                self._finish_pause()
                 self.job['status']='stopping'
                 self.job['current']='正在停止，当前一张处理完成后结束'
+                self.job_condition.notify_all()
             return copy.deepcopy(self.job)
 
     def start_export(self, payload):

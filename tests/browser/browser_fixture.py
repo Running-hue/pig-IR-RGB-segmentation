@@ -31,11 +31,7 @@ def main():
             except KeyboardInterrupt:
                 pass
             finally:
-                workspace.stop()
-                if workspace.worker:
-                    workspace.worker.join()
-                if workspace.export_worker:
-                    workspace.export_worker.join()
+                server.RequestHandlerClass.workspace_sessions.close()
 
 
 if __name__ == '__main__':

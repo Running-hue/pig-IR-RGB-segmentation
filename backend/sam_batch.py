@@ -11,6 +11,7 @@ from .core import (Image, np, atomic_bytes, atomic_json, discover, input_fingerp
 from .sam_backend import SAMPredictor, default_prompts, REPO_DIR
 from .geometry import prepare_frame, profiles, write_geometry
 from .auto_review import quality_score, refine_stereo_ir, screen_mask
+from .itof_target import make_seed, infer_target
 
 
 def infer_with_seed(model, gray, old, key):
@@ -64,6 +65,8 @@ def segment_frame(row, output, model, baseline=None, mode='infrared', automatic=
     mode=input_mode(mode)
     gray,depth,geometry,valid=prepare_frame(row['source_dir'],mode)
     hashes=input_fingerprint(row['source_dir'],mode)
+    optimize_itof=automatic and mode=='infrared' and row.get('camera_type')=='itof'
+    seed_error=None
     if baseline is not None:
         with Image.open(Path(baseline)/row['relative_dir']/'trunk_mask_draft.png') as im:
             old=np.asarray(im)
@@ -78,9 +81,17 @@ def segment_frame(row, output, model, baseline=None, mode='infrared', automatic=
             old=np.zeros(gray.shape[:2],np.uint8)
             seed_source='RGB候选不可用，使用RGB坐标内的默认中心点和宽松框提示；没有读取旧成果目录'
     else:
-        old=auto_segment(gray,depth)
+        if optimize_itof:old,seed_error=make_seed(gray,depth)
+        else:old=auto_segment(gray,depth)
         seed_source='从本帧红外和深度临时计算GrabCut候选，仅提供提示；没有读取旧成果目录'
-    mask,info,attempts=infer_with_seed(model,gray,old,key=mode+':'+str(Path(row['source_dir']).resolve())+':'+geometry.get('geometry_id',''))
+        if seed_error:seed_source='红外与深度候选初始化失败，改用有效红外区域生成自动提示'
+    key=mode+':'+str(Path(row['source_dir']).resolve())+':'+geometry.get('geometry_id','')
+    if optimize_itof:
+        trusted_depth=depth if (geometry.get('status')=='verified' and geometry.get('pointcloud_ready')
+                                and not geometry.get('warnings')) else None
+        mask,info,attempts=infer_target(model,gray,old,key,valid=valid,seed_error=seed_error,depth=trusted_depth)
+        seed_source+='；iToF 中央目标多点一致性检查，深度可靠时辅助定位和排除分离表面，异常时有界自动重试'
+    else:mask,info,attempts=infer_with_seed(model,gray,old,key=key)
     info['input_mode']=mode
     info['geometry_version']=geometry['version']
     mask=mask.copy();mask[~valid]=0
@@ -99,16 +110,22 @@ def segment_frame(row, output, model, baseline=None, mode='infrared', automatic=
           'input_mode':mode,'coordinate_space':geometry['coordinate_space'],'geometry':geometry,
           'depth_file':'depth_aligned_to_color_mm.npy' if mode=='rgb' and depth is not None else ('depth_mm.npy' if mode=='infrared' else None),
           'mask_definition':'可见目标猪体初稿；用于躯干测量前需人工统一头耳尾腿范围',
-          'prompt_source':seed_source+'；单点极小结果用宽松框重试，非人工真值'}
+          'prompt_source':seed_source+('；非人工真值' if optimize_itof else '；单点极小结果用宽松框重试，非人工真值')}
     if automatic:
         review = screen_mask(mask, meta['stats'], geometry, info, row.get('camera_type'), support)
+        if optimize_itof:
+            review['itof_target']=info['itof_target']
+            meta['method']='sam2.1_itof_central_target'
+            if info['itof_target']['changed']:
+                atomic_bytes(dest/'trunk_mask_before_refinement.png',png_bytes(attempts[0]['mask']))
         meta.update(automatic_review=review, decision=review['decision'], decision_source='automatic',
                     decision_at=stamp())
         if support and support['applied']:
             meta['method'] = 'sam2.1_stereo_rgb_supported'
             atomic_bytes(dest/'trunk_mask_before_refinement.png', png_bytes(initial_mask))
+    selected_attempt=info.get('itof_target',{}).get('selected_attempt',len(attempts)-1)
     for name,array in [('color_display.png' if mode=='rgb' else 'infrared_display.png',gray),('trunk_mask_draft.png',mask),
-                       ('pig_mask_sam2_raw.png',attempts[-1]['raw']),('overlay_draft.png',overlay(gray,mask))]:
+                       ('pig_mask_sam2_raw.png',attempts[selected_attempt]['raw']),('overlay_draft.png',overlay(gray,mask))]:
         atomic_bytes(dest/name,png_bytes(array))
     write_geometry(dest,geometry,valid)
     for i,a in enumerate(attempts,1):

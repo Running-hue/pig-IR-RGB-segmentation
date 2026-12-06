@@ -1,6 +1,7 @@
 // Folder selection, background jobs and result export for the local editor.
 let workspaceData=null;
 let currentJob=null;
+let jobControlBusy=false;
 let directoryTarget=null;
 let currentDirectory=null;
 let polling=false;
@@ -10,7 +11,14 @@ let currentExport=null;
 let batchInputInitialized=false;
 
 function flowMessage(text,error=false){$('flowMessage').textContent=text;$('flowMessage').style.color=error?'#ffb0aa':'#a9d8c6'}
-function jobRunning(job){return job&&['running','stopping'].includes(job.status)}
+function jobRunning(job){return job&&['running','pausing','paused','stopping'].includes(job.status)}
+function renderJobHint(){
+  if(!state.jobActive)return;
+  const h=document.createElement('h2'),p=document.createElement('p');
+  h.textContent=({pausing:'正在暂停，当前采集完成后暂停',paused:'任务已暂停，点击“继续任务”接着处理',stopping:'正在停止，当前采集完成后结束'})[currentJob.status]||'正在分割，进度会自动更新';
+  p.textContent='刷新本窗口可继续查看和控制任务；其他窗口可独立操作。关闭窗口不会停止任务，完成后可重新打开成果目录。暂停期间也请保持服务运行。';
+  $('emptyHint').replaceChildren(h,p);
+}
 function setFlowBusy(value){flowBusy=value;for(const id of ['batchInputMode','batchAutomatic','startBatch','scanSource','loadResults','newBatch','openResults','reviewCurrent','exportOpen','chooseSource','chooseParent','chooseResults','chooseRelocated'])$(id).disabled=value||state.jobActive||state.exportActive||directorySelecting}
 function setMode(mode){
   if(state.busy||flowBusy||state.exportActive||directorySelecting)return;
@@ -49,7 +57,7 @@ async function adoptWorkspace(data,{loadFirst=true}={}){
   $('source').title=[data.output?'当前成果：'+data.output:'',data.source?'原始数据：'+data.source:''].filter(Boolean).join('\n');
   $('currentDataset').textContent=data.output?'当前成果：'+data.output:'';
   $('reviewCurrent').hidden=!data.output;
-  $('csvExport').href='/api/review.csv?dataset_id='+encodeURIComponent(data.dataset_id||'');
+  $('csvExport').href=workspaceURL('/api/review.csv?dataset_id='+encodeURIComponent(data.dataset_id||''));
   $('csvExport').hidden=!data.output;
   $('exportOpen').hidden=!data.output;
   $('recordsOpen').hidden=!data.output;
@@ -64,7 +72,7 @@ async function adoptWorkspace(data,{loadFirst=true}={}){
   $('editor').hidden=!data.output||state.jobActive;
   $('emptyHint').hidden=!!data.output&&!state.jobActive;
   $('emptyHint').replaceChildren();
-  if(state.jobActive){const h=document.createElement('h2');h.textContent='正在分割，进度会自动更新';const p=document.createElement('p');p.textContent='可以暂时关闭页面；保持本机工作台服务运行，稍后重新打开查看。';$('emptyHint').append(h,p)}
+  if(state.jobActive)renderJobHint();
   else if(!data.output){const h=document.createElement('h2');h.textContent='选择原始目录开始分割';const p=document.createElement('p');p.textContent='已有结果可使用上方“打开成果目录”继续筛选和修正。';$('emptyHint').append(h,p)}
   renderList();
   if(loadFirst&&!state.jobActive&&state.rows.length){
@@ -73,21 +81,56 @@ async function adoptWorkspace(data,{loadFirst=true}={}){
   }
   controls(false);
 }
+function formatJobDuration(seconds){
+  if(!Number.isFinite(seconds))return '—';
+  const value=Math.max(0,Math.floor(seconds)),hours=Math.floor(value/3600),minutes=Math.floor(value%3600/60),rest=value%60;
+  if(hours)return `${hours}小时${String(minutes).padStart(2,'0')}分${String(rest).padStart(2,'0')}秒`;
+  return minutes?`${minutes}分${String(rest).padStart(2,'0')}秒`:`${rest}秒`;
+}
+function jobTiming(job,now=Date.now()){
+  if(!job)return {elapsed:'—',remaining:'—'};
+  const active=jobRunning(job),started=Date.parse(job.started_at||''),ended=active?now:Date.parse(job.finished_at||'');
+  const savedPause=Number(job.paused_seconds),pausedAt=Date.parse(job.paused_at||'');
+  const paused=(Number.isFinite(savedPause)?Math.max(0,savedPause):0)+(job.status==='paused'&&Number.isFinite(pausedAt)?Math.max(0,(ended-pausedAt)/1000):0);
+  const elapsed=Number.isFinite(started)&&Number.isFinite(ended)?Math.max(0,(ended-started)/1000-paused):null;
+  const initialDone=Number(job.initial_done)||0,done=Number(job.done)-initialDone,total=Number(job.total)-initialDone;
+  let remaining='估算中';
+  if(job.status==='completed')remaining='0秒';
+  else if(job.status==='stopping')remaining='停止中';
+  else if(job.status==='pausing')remaining='暂停中';
+  else if(job.status==='paused')remaining='已暂停';
+  else if(!active)remaining=({stopped:'已停止',failed:'已结束',interrupted:'已中断'})[job.status]||'—';
+  else if(total>0&&done>=total)remaining='收尾中';
+  else if(done>0&&total>done&&elapsed>0)remaining=formatJobDuration(Math.ceil(elapsed/done*(total-done)));
+  return {elapsed:formatJobDuration(elapsed),remaining};
+}
+function renderJobTiming(){
+  const timing=jobTiming(currentJob);
+  $('jobElapsed').textContent=timing.elapsed;$('jobRemaining').textContent=timing.remaining;
+}
 function showJob(job){
   currentJob=job;state.jobActive=!!jobRunning(job);
+  renderJobTiming();
   const completedCleanly=job?.status==='completed'&&!job.failed&&!job.error&&!job.errors?.length;
-  $('jobPanel').hidden=!job||completedCleanly||(!!workspaceData?.output&&['completed','stopped','interrupted'].includes(job.status));
+  const recoverable=job&&['failed','interrupted'].includes(job.status)&&Number(job.done)<Number(job.total);
+  $('jobPanel').hidden=!job||completedCleanly||(!recoverable&&!!workspaceData?.output&&['completed','stopped','interrupted'].includes(job.status));
+  $('retryBatch').hidden=!recoverable;
+  $('retryBatch').disabled=jobControlBusy||state.busy||flowBusy;
   if(job){
-    const label={running:'正在分割',stopping:'正在停止',completed:'分割完成',stopped:'已停止',failed:'任务失败',interrupted:'任务中断'}[job.status]||job.status;
+    const label={running:'正在分割',pausing:'正在暂停',paused:'已暂停',stopping:'正在停止',completed:'分割完成',stopped:'已停止',failed:'任务失败',interrupted:'任务中断'}[job.status]||job.status;
     const summary=job.screening?` · 自动保留 ${job.screening.keep} · 待定 ${job.screening.unsure} · 淘汰 ${job.screening.reject}`:'';
     $('jobText').textContent=`${label} · ${job.done} / ${job.total} · 成功 ${job.success} · 失败 ${job.failed}${summary}　${job.current||''}`;
     $('jobProgress').max=Math.max(1,job.total);$('jobProgress').value=job.done;
-    $('stopBatch').hidden=!state.jobActive;$('stopBatch').disabled=job.status==='stopping';
+    $('pauseBatch').hidden=!state.jobActive;
+    $('pauseBatch').textContent=({paused:'继续任务',pausing:'暂停中…'})[job.status]||'暂停任务';
+    $('pauseBatch').disabled=jobControlBusy||['pausing','stopping'].includes(job.status);
+    $('stopBatch').hidden=!state.jobActive;$('stopBatch').disabled=jobControlBusy||job.status==='stopping';
     $('enterReview').hidden=state.jobActive;
     const errors=(job.errors||[]).map(e=>e.relative_dir+'：'+e.error);
     if(job.error)errors.unshift(job.error);
     $('jobErrorDetails').hidden=!errors.length;$('jobErrors').textContent=errors.join('\n');
   }
+  renderJobHint();
   setFlowBusy(flowBusy);controls(state.busy);
 }
 async function browseDirectory(path){
@@ -164,7 +207,30 @@ $('loadResults').onclick=async()=>{
   try{const d=await api('/api/open_results',{output:$('resultFolder').value,source_override:$('resultSource').value||null});state.dirty=false;await adoptWorkspace(d);$('workflow').hidden=true}
   catch(e){flowMessage(e.message,true)}finally{setFlowBusy(false)}
 };
-$('stopBatch').onclick=async()=>{try{const d=await api('/api/batch/stop',{job_id:currentJob.id});showJob(d.job)}catch(e){message(e.message,true)}};
+async function controlJob(action){
+  if(jobControlBusy||!jobRunning(currentJob)||currentJob.status==='stopping')return;
+  if(action==='pause'&&currentJob.status!=='running')return;
+  if(action==='resume'&&currentJob.status!=='paused')return;
+  const jobId=currentJob.id;
+  const prompt={pause:'确定暂停任务吗？当前这条采集处理完成后暂停，已完成成果保留，之后可点击“继续任务”。',stop:'确定停止任务吗？已完成成果会保留，但停止后无法继续本次任务；当前这条采集处理完成后结束。'}[action];
+  if(prompt&&!window.confirm(prompt))return;
+  if(currentJob?.id!==jobId||!jobRunning(currentJob))return;
+  jobControlBusy=true;showJob(currentJob);
+  try{const d=await api('/api/batch/'+action,{job_id:jobId});showJob(d.job)}
+  catch(e){window.alert('任务操作失败：'+e.message+'\n如果当前服务尚未更新，请在本次任务结束后重启工作台，再使用暂停功能。')}
+  finally{jobControlBusy=false;showJob(currentJob)}
+}
+$('pauseBatch').onclick=()=>controlJob(currentJob?.status==='paused'?'resume':'pause');
+$('stopBatch').onclick=()=>controlJob('stop');
+$('retryBatch').onclick=async()=>{
+  if(jobControlBusy||state.busy||flowBusy)return;
+  jobControlBusy=true;showJob(currentJob);
+  try{
+    const d=await api('/api/batch/retry',{job_id:currentJob.id});
+    await adoptWorkspace(d);$('workflow').hidden=true;
+  }catch(error){window.alert('恢复任务失败：'+error.message)}
+  finally{jobControlBusy=false;showJob(currentJob)}
+};
 $('enterReview').onclick=async()=>{
   try{const d=await api('/api/captures');await adoptWorkspace(d);$('workflow').hidden=true;message('成果已载入；可以保留、淘汰、待定，或修正掩码。')}
   catch(e){message(e.message,true)}
@@ -240,6 +306,7 @@ async function initWorkflow(){
     if(d.startup_warning){$('workflow').hidden=false;flowMessage(d.startup_warning,true)}
   }catch(e){flowMessage(e.message,true)}
   setInterval(pollJob,1500);
+  setInterval(()=>{if(jobRunning(currentJob))renderJobTiming()},1000);
 }
 initWorkflow();
 

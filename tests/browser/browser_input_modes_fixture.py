@@ -44,7 +44,5 @@ try:
         server.serve_forever()
 except KeyboardInterrupt:pass
 finally:
-    workspace.stop()
-    if workspace.worker:workspace.worker.join()
-    if workspace.export_worker:workspace.export_worker.join()
+    server.RequestHandlerClass.workspace_sessions.close()
     server.server_close();shutil.rmtree(root)

@@ -4,6 +4,8 @@
 
 工作台由本机 Python HTTP 服务和浏览器页面组成。根目录的 `app.py` 是薄启动入口，`launchers/` 中的 Mac 与 Windows 双击启动器都调用它。Python 服务监听 `127.0.0.1`，从 `frontend/` 提供页面与静态文件，并处理浏览器发来的任务、预览、复核和导出请求。
 
+2026-12-06 起，`backend/sessions.py` 为每个浏览器窗口分配独立 `Workspace`。前端使用 `sessionStorage` 保持刷新前后的会话编号，并用 Web Locks 避免复制标签页继承正在使用的会话。API 请求通过 `X-Workspace-Id` 选择工作区，图片和 CSV 下载通过 `workspace_id` 查询参数选择；网址保持不变。各窗口分别保存目录、任务、导出与编辑上下文，设置位于 `.state/sessions/<会话编号>/`。模型延迟加载一次，共享推理锁覆盖整条采集的多次预测，防止图像缓存和预测中间状态交叉；暂停等待发生在共享锁之外。成果目录创建也使用共享锁，拒绝多个窗口同时向同名成果目录启动任务。服务退出时停止全部窗口任务，并等待分割与导出线程结束。
+
 ## 目录总览
 
 ```text
@@ -47,6 +49,8 @@ flowchart LR
     G -->|读取| RAW[(原始采集目录)]
     B --> Q[掩码修正和质量检查 auto_review.py]
     B --> SAM[SAM 2.1 推理 sam_backend.py]
+    B --> I[iToF 中央目标检查 itof_target.py]
+    I --> SAM
     DS -->|点和框提示| SAM
     SAM -->|读取| MODEL[(.models)]
     B -->|自动初稿| OUT[(分割成果目录)]
@@ -66,10 +70,12 @@ flowchart LR
 | `frontend/js/workflow.js` | 目录选择、批处理进度、筛选、失败记录和成果导出 |
 | `backend/app.py` | 提供页面、前端资源和 `/api/` 接口 |
 | `backend/workspace.py` | 管理当前成果、后台分割、导出、CSV 和上次选择的路径 |
+| `backend/job_progress.py` | 原子保存任务进度；主文件被同步软件占用时保存独立快照，重开时选择最新有效状态 |
 | `backend/dataset.py` | 读取单帧和预览、保存掩码与修订、处理复核和失败状态 |
 | `backend/core.py` | 发现采集、读图、计算 GrabCut 候选、统计和持久化 |
 | `backend/geometry.py` | 读取实际相机标定、校正 RGB、验证掩码网格并支持点云反投影 |
 | `backend/sam_batch.py`、`backend/sam_backend.py` | 为批量分割生成模型提示、运行 SAM、保存初稿和推理记录 |
+| `backend/itof_target.py`、`backend/auto_review.py` | iToF 深度近表面定位、可靠分离表面背景点和核心吞入检查、多点一致性、最多 4 次自动重试，以及双目 RGB 辅助修正和共用质量筛选 |
 | `backend/records.py`、`backend/native_picker.py` | 识别相机类型与汇总失败记录，以及 Windows／macOS 原生文件夹选择 |
 | `backend/paths.py` | 定义项目根目录、前端、配置、模型和状态目录的路径 |
 | `scripts/`、`config/` | 模型准备与传统批处理工具，以及依赖和模型来源清单 |
@@ -90,12 +96,14 @@ flowchart LR
 
 ## 分割、复核和导出的数据流
 
-1. 工作台扫描原始采集目录，按所选输入查找图片和标定文件，再将采集清单写入成果目录的 `dataset.json`。批任务用 `batch_job.json` 记录进度与结果。
+1. 工作台扫描原始采集目录，按所选输入查找图片和标定文件，再将采集清单写入成果目录的 `dataset.json`。批任务用 `batch_job.json` 记录进度与结果。主文件因 Windows 文件共享锁无法替换时，另存 `.batch_progress/<时间>-<随机编号>.json`；保存完成后才清理旧快照，占用中的旧文件允许稍后清理。重开成果及汇总失败记录时按内部保存时间选择最新有效记录，兼容旧版单文件成果。
 2. 红外模式沿用原始深度像素网格。RGB 模式读取 `reconstruction.json`，把彩色图重映射到已保存的对齐深度网格。掩码与这一帧使用同一套坐标，几何来源写入 `geometry.json`。
 3. SAM 批处理用临时候选区域生成点或框提示，生成 `trunk_mask_draft.png` 和预览。编辑器也可向模型提交人工点和框，预览满意后再保存。
 4. 单帧 `segmentation.json` 保存头侧、备注、筛选决定、掩码状态和修订编号。确认合格的掩码写入 `trunk_mask.png`，已保存的各次掩码修订保存在 `revisions/`。筛选决定和掩码确认各自记录。
 5. 失败帧的原因保存在 `segmentation_failures.json`，旧成果也能从已有任务和汇总文件恢复这部分记录。模型推理失败时可补做分割，坐标校验失败时可查看原图并登记复核意见。
 6. 导出任务按筛选范围复制现有成果，同时附上全批次失败清单、头侧方向和筛选 CSV。导出的成果清单继续引用原始采集目录。
+
+批任务状态包含 `running`、`pausing`、`paused`、`stopping` 和结束状态。暂停请求仅设置 `pausing`，工作线程在下一条采集开始前写入 `paused` 并等待条件变量；继续操作唤醒原工作线程，停止操作设置停止事件并唤醒等待线程。前三种状态及停止中均锁定编辑、切换目录和导出。`batch_job.json` 记录 `paused_at` 与累计 `paused_seconds`，网页扣除暂停时长后显示实际处理耗时及剩余估算。累计暂停时长由单调时钟计算；暂停依赖当前服务中的工作线程，服务重启后按中断任务恢复查看成果。
 
 ## 接口与本机文件
 
@@ -103,6 +111,7 @@ flowchart LR
 | --- | --- |
 | `GET /api/captures`、`GET /api/job` | 加载当前成果清单与后台任务状态 |
 | `POST /api/scan`、`POST /api/batch/start`、`POST /api/batch/stop` | 扫描采集、开始和停止批处理 |
+| `POST /api/batch/pause`、`POST /api/batch/resume` | 暂停当前批处理、从下一条采集继续；暂停、继续和停止均核对 `job_id` |
 | `GET /api/frame`、`GET /api/image` | 获取单帧元数据及预览 |
 | `POST /api/sam_predict`、`POST /api/save`、`POST /api/decide` | 模型预览、掩码保存和筛选记录 |
 | `POST /api/open_results`、`GET /api/review.csv`、`POST /api/export` | 打开成果、下载筛选 CSV、导出成果 |

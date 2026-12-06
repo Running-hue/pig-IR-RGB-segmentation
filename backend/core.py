@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import time
 from datetime import datetime, timezone
 
 from .paths import PROJECT_ROOT
@@ -59,16 +61,33 @@ def validate_output(source, output):
     return source, output
 
 
-def atomic_bytes(path, data):
+def atomic_bytes(path, data, *, replace_attempts=8):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name('.' + path.name + '.tmp')
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    fd, name = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+        for attempt in range(replace_attempts):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows readers / scanners may briefly deny replacement.
+                if attempt == replace_attempts-1:
+                    raise
+                time.sleep(.02 * 2 ** attempt)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
-def atomic_json(path, obj):
-    atomic_bytes(path, json.dumps(obj, ensure_ascii=False, indent=2).encode('utf-8'))
+def atomic_json(path, obj, *, replace_attempts=8):
+    atomic_bytes(path, json.dumps(obj, ensure_ascii=False, indent=2).encode('utf-8'),
+                 replace_attempts=replace_attempts)
 
 
 def png_bytes(array):
