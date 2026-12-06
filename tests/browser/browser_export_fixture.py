@@ -6,7 +6,7 @@ import tempfile
 from http.server import ThreadingHTTPServer
 
 from backend.app import make_handler
-from backend.core import Image, np, atomic_json, discover, write_draft
+from backend.core import Image, np, atomic_bytes, atomic_json, discover, write_draft
 from backend.workspace import Workspace
 
 root=Path(tempfile.mkdtemp(prefix='itof-export-browser-')).resolve()
@@ -28,6 +28,16 @@ for row in rows:write_draft(row,output)
 workspace=Workspace(root/'state',initial_output=output)
 row=workspace.dataset.rows[0]
 workspace.dataset.decide({'id':row['id'],'revision':0,'decision':'keep','notes':'浏览器测试保留'})
+# Legacy approval has no screening decision; exporting it must not require a new save.
+legacy=workspace.dataset.rows[1]
+dest=workspace.dataset.dest(legacy)
+meta=workspace.dataset.metadata(legacy)
+meta.update(status='reviewed',reviewed=True,revision=1,head_side='left')
+atomic_json(dest/'segmentation.json',meta)
+for source_name,target_name in [('trunk_mask_draft.png','trunk_mask_working.png'),
+                                ('trunk_mask_draft.png','trunk_mask.png'),
+                                ('overlay_draft.png','overlay_working.png'),('overlay_draft.png','overlay.png')]:
+    atomic_bytes(dest/target_name,(dest/source_name).read_bytes())
 server=ThreadingHTTPServer(('127.0.0.1',8792),make_handler(workspace,'test-token'))
 print(json.dumps({'root':str(root),'url':'http://127.0.0.1:8792'}),flush=True)
 try:server.serve_forever()

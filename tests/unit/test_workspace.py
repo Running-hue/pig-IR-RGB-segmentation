@@ -229,6 +229,48 @@ class BrowserWorkflowTests(unittest.TestCase):
         self.assertEqual((target/row['relative_dir']/'trunk_mask.png').read_bytes(),
                          (d.dest(row)/'trunk_mask.png').read_bytes())
 
+    def test_reviewed_export_scopes_include_legacy_approval_and_filter_rejections(self):
+        import shutil
+        decisions = [None, 'pending', 'keep', 'reject', 'unsure']
+        for index in range(2, 7):
+            shutil.copytree(self.folder, self.source/'pig_7'/f'capture_{index}')
+        self.start();self.manager.worker.join(timeout=10)
+        d = self.manager.dataset
+        with self.assertRaisesRegex(ValueError, '没有可导出'):
+            self.export(scope='reviewed')
+        with self.assertRaisesRegex(ValueError, '没有可导出'):
+            self.export(scope='reviewed_not_rejected')
+        for row, decision in zip(d.rows, decisions):
+            mask = np.asarray(Image.open(d.dest(row)/'trunk_mask_draft.png'))
+            saved = d.save({'id': row['id'], 'revision': 0, 'reviewed': True, 'head_side': 'left',
+                            'mask': 'data:image/png;base64,'+base64.b64encode(png_bytes(mask)).decode()})
+            if decision is None:
+                for key in ('decision', 'decision_source', 'decision_at', 'decision_history'):
+                    saved.pop(key, None)
+            else:
+                saved.update(decision=decision, decision_source='manual')
+            atomic_json(d.dest(row)/'segmentation.json', saved)
+        unreviewed = d.rows[-1]
+        d.decide({'id': unreviewed['id'], 'revision': 0, 'decision': 'keep'})
+        before = {str(p.relative_to(d.output)): p.read_bytes() for p in d.output.rglob('*') if p.is_file()}
+        for scope in ('reviewed', 'reviewed_not_rejected'):
+            with self.subTest(scope=scope):
+                target, _ = self.export(name=scope, scope=scope)
+                self.assertEqual(self.manager.export_job['status'], 'completed', self.manager.export_job)
+                manifest = json.loads((target/'dataset.json').read_text())
+                expected = [row for row, decision in zip(d.rows, decisions)
+                            if scope == 'reviewed' or decision != 'reject']
+                self.assertEqual([r['id'] for r in manifest['frames']], [r['id'] for r in expected])
+                for row in d.rows:
+                    self.assertEqual((target/row['relative_dir']).exists(), row in expected)
+                for row in manifest['frames']:
+                    self.assertEqual((target/row['relative_dir']/'trunk_mask.png').read_bytes(),
+                                     (d.dest(row)/'trunk_mask.png').read_bytes())
+                    self.assertEqual(json.loads((target/row['relative_dir']/'segmentation.json').read_text()), d.metadata(row))
+                self.assertEqual(before, {str(p.relative_to(d.output)): p.read_bytes() for p in d.output.rglob('*') if p.is_file()})
+                self.assertEqual(json.loads((target/'export.json').read_text())['scope'], scope)
+        self.assertEqual(len(self.manager.open_results(str(target))['frames']), 4)
+
     def test_export_pauses_mutations_and_blocks_duplicate_export(self):
         from backend.workspace import copy_results_tree
         self.start();self.manager.worker.join(timeout=10)

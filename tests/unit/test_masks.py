@@ -53,6 +53,15 @@ class MaskWorkflowTests(unittest.TestCase):
         self.assertFalse((self.dest/'trunk_mask.png').exists())
         approved = self.dataset.save(self.payload(revision=1, reviewed=True))
         self.assertTrue(approved['reviewed'])
+        self.assertEqual(approved['decision'], 'keep')
+        self.assertEqual(approved['decision_source'], 'manual')
+        self.assertEqual(approved['decision_history'], [{'at': approved['decision_at'], 'decision': 'keep',
+                                                      'notes': '', 'head_side': 'left'}])
+        for file in (self.dest/'segmentation.json', self.dest/'revisions'/'00002'/'segmentation.json'):
+            self.assertEqual(json.loads(file.read_text()), approved)
+        reopened = Dataset(self.source, self.output)
+        self.assertEqual(reopened.detail(self.row['id'])['decision'], 'keep')
+        self.assertEqual(reopened.listing()['frames'][0]['decision'], 'keep')
         self.assertTrue(np.array_equal(np.asarray(Image.open(self.dest/'trunk_mask.png')), self.mask))
         with self.assertRaises(ValueError):
             self.dataset.save(self.payload(revision=0))
@@ -61,6 +70,42 @@ class MaskWorkflowTests(unittest.TestCase):
         self.assertFalse((self.dest/'trunk_mask.png').exists())
         self.assertTrue((self.dest/'revisions'/'00002'/'mask.png').exists())
         self.assertEqual(self.dataset.detail(self.row['id'])['revision'],3)
+
+    def test_approval_supersedes_automatic_decisions_with_manual_keep(self):
+        for decision in ('keep', 'reject', 'unsure'):
+            with self.subTest(decision=decision):
+                old = write_draft(self.row, self.output)
+                automatic = {'decision': decision, 'mask_file': 'trunk_mask_draft.png', 'reasons': ['test']}
+                history = [{'at': 'previous', 'decision': decision}]
+                atomic_json(self.dest/'segmentation.json', {**old, 'decision': decision,
+                            'decision_source': 'automatic', 'automatic_review': automatic, 'decision_history': history})
+                saved = self.dataset.save(self.payload(reviewed=True, notes='确认轮廓'))
+                self.assertEqual(saved['revision'], 1)
+                self.assertEqual((saved['decision'], saved['decision_source']), ('keep', 'manual'))
+                self.assertEqual(saved['automatic_review'], {**automatic, 'superseded': True, 'mask_file': None})
+                self.assertEqual(saved['decision_history'][:-1], history)
+                self.assertEqual(saved['decision_history'][-1], {'at': saved['saved_at'], 'decision': 'keep',
+                                                               'notes': '确认轮廓', 'head_side': 'left'})
+
+    def test_approval_preserves_explicit_manual_exclusions(self):
+        for decision in ('reject', 'unsure'):
+            with self.subTest(decision=decision):
+                write_draft(self.row, self.output)
+                selected = self.dataset.decide({'id': self.row['id'], 'revision': 0,
+                                               'decision': decision, 'notes': '测量不适用'})
+                saved = self.dataset.save(self.payload(revision=1, reviewed=True, notes='测量不适用'))
+                self.assertTrue(saved['reviewed'])
+                self.assertEqual(saved['decision'], decision)
+                self.assertEqual(saved['decision_source'], 'manual')
+                self.assertEqual(saved['decision_at'], selected['decision_at'])
+                self.assertEqual(saved['decision_history'], selected['decision_history'])
+
+    def test_reconfirming_keep_does_not_duplicate_decision_history(self):
+        first = self.dataset.save(self.payload(reviewed=True))
+        second = self.dataset.save(self.payload(revision=1, reviewed=True))
+        self.assertEqual(second['revision'], 2)
+        self.assertEqual(second['decision'], 'keep')
+        self.assertEqual(second['decision_history'], first['decision_history'])
 
     def test_bad_masks_and_missing_direction_are_rejected(self):
         bad_masks = [np.zeros_like(self.mask), np.ones_like(self.mask), np.zeros((30,30),np.uint8)]

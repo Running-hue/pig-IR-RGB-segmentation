@@ -23,7 +23,7 @@ from .itof_target import VERSION as ITOF_TARGET_VERSION
 from .job_progress import load_job, save_job
 
 
-EXPORT_SCOPES = {'keep', 'keep_reviewed', 'reject', 'unsure', 'pending', 'all'}
+EXPORT_SCOPES = {'keep', 'reviewed', 'reviewed_not_rejected', 'keep_reviewed', 'reject', 'unsure', 'pending', 'all'}
 ACTIVE_JOB_STATUSES = {'running', 'pausing', 'paused', 'stopping'}
 
 
@@ -538,7 +538,9 @@ class Workspace:
                 if meta.get('status') not in {'draft','corrected','reviewed'}:
                     continue
                 decision=meta.get('decision','pending')
-                if scope=='all' or (scope=='keep_reviewed' and decision=='keep' and meta.get('reviewed')) or decision==scope:
+                if (scope=='all' or (scope=='reviewed' and meta.get('reviewed'))
+                        or (scope=='reviewed_not_rejected' and meta.get('reviewed') and decision!='reject')
+                        or (scope=='keep_reviewed' and decision=='keep' and meta.get('reviewed')) or decision==scope):
                     selected.append((copy.deepcopy(row),copy.deepcopy(meta)))
             failures=dataset.failure_records()
             if not selected and not failures:

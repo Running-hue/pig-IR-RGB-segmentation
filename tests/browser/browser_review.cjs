@@ -7,11 +7,11 @@ try{({chromium}=require('playwright'))}catch{
 }
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
- const root=process.argv[2];assert(root);
+ const root=process.argv[2],url=process.argv[3]||'http://127.0.0.1:8795';assert(root);
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});
  try{
   const page=await browser.newPage({viewport:{width:1366,height:768}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:8795');await page.waitForFunction(()=>workspaceData&&!flowBusy);
+  await page.goto(url);await page.waitForFunction(()=>workspaceData&&!flowBusy);
   if(!await page.evaluate(()=>workspaceData.output)){
    await page.locator('#openResults').click();await page.locator('#resultFolder').fill(path.join(root,'results'));await page.locator('#loadResults').click();
   }
@@ -95,6 +95,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(saveRequests,1);
   const firstSaved=JSON.parse(fs.readFileSync(path.join(root,'results',await page.evaluate(id=>state.rows.find(r=>r.id===id).relative_dir,first),'segmentation.json'),'utf8'));
   assert.equal(firstSaved.head_side,'left');assert.equal(firstSaved.reviewed,true);
+  assert.equal(firstSaved.decision,'keep');assert.equal(firstSaved.decision_source,'manual');
   assert.equal(await page.locator('#itofMaskProgressText').textContent(),'iToF：0 / 1 头，1 / 2 条');
   assert.equal(await page.locator('#itofMaskProgress').evaluate(el=>el.value),1);
   assert.equal(await page.evaluate(()=>state.current.camera_type),'itof');const second=await page.evaluate(()=>state.current.id);
@@ -107,29 +108,32 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await page.evaluate(()=>state.current.id),second); // ordinary save never advances
   await page.locator('#filter').selectOption('all');
   await page.locator('#approve').click();await page.waitForFunction(()=>!state.busy&&state.meta.reviewed);
+  assert.equal(await page.locator('#list .frame.current .pill').innerText(),'已保留 · 已确认');
   assert.equal(await page.evaluate(()=>state.current.id),second);assert((await page.locator('#message').innerText()).includes('最后一张'));
   assert.equal(await page.locator('#itofMaskProgressText').textContent(),'iToF：1 / 1 头，2 / 2 条');
   await page.reload();await page.waitForFunction(()=>state.meta&&!state.busy);assert(await page.locator('#autoNext').isChecked());
+  assert.equal(await page.locator('#list .frame.current .pill').innerText(),'已保留 · 已确认');
   await page.locator('#autoNext').uncheck();await page.locator('#cameraFilter').selectOption('stereo');
   await page.locator('#list .frame').first().click();await page.waitForFunction(()=>state.current.camera_type==='stereo'&&!state.busy);
   const stereo=await page.evaluate(()=>state.current.id);await page.locator('#head').selectOption('right');await page.evaluate(()=>document.activeElement.blur());await page.keyboard.press('Enter');await page.waitForFunction(()=>!state.busy&&state.meta.reviewed);
   await page.evaluate(()=>openFrame(state.current));await page.waitForFunction(()=>state.meta&&!state.busy);
   assert.equal(await page.locator('#head').inputValue(),'right');
+  assert.equal(await page.locator('#list .frame.current .pill').innerText(),'已保留 · 已确认');
   assert.equal(await page.locator('#stereoMaskProgressText').textContent(),'双目：0 / 1 头，1 / 2 条');
   assert.equal(await page.evaluate(()=>state.current.id),stereo);
   await page.locator('#recordsOpen').click();await page.waitForFunction(()=>$('recordsDialog').open);
   await page.locator('#recordsFilter').selectOption('failed');assert((await page.locator('#recordsBody').innerText()).includes('模型未找到猪体'));
   await page.locator('#recordsClose').click();await page.locator('#keepResult').click();await page.waitForFunction(()=>!state.busy&&state.meta.decision==='keep');
-  const csvUrl=await page.locator('#csvExport').getAttribute('href');const csv=await (await page.request.get('http://127.0.0.1:8795'+csvUrl)).text();
+  const csvUrl=await page.locator('#csvExport').getAttribute('href');const csv=await (await page.request.get(url+csvUrl)).text();
   assert(csv.includes('模型未找到猪体')&&csv.includes('相机')&&csv.includes('failed'));
   await page.locator('#exportOpen').click();await page.locator('#exportParent').fill(path.join(root,'exports'));await page.locator('#exportName').fill('reviewed');
   assert((await page.locator('#exportSummary').innerText()).includes('失败记录 1 条'));
   await page.locator('#exportStart').click();await page.waitForFunction(()=>currentExport?.status==='completed');
   const dest=path.join(root,'exports/reviewed');assert(fs.existsSync(path.join(dest,'分割失败记录.csv')));
   assert(fs.readFileSync(path.join(dest,'筛选记录.csv'),'utf8').includes('否（仅失败记录）'));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dest,'dataset.json'))).frames.length,1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dest,'dataset.json'))).frames.length,3);
   await page.locator('#exportClose').click();await page.locator('#openResults').click();await page.locator('#resultFolder').fill(dest);await page.locator('#loadResults').click();
-  await page.waitForFunction(()=>state.rows.length===1&&!state.busy&&$('workflow').hidden);
+  await page.waitForFunction(()=>state.rows.length===3&&!state.busy&&$('workflow').hidden);
   await page.locator('#recordsOpen').click();assert((await page.locator('#recordsBody').innerText()).includes('模型未找到猪体'));await page.locator('#recordsClose').click();
   // A failed image load clears the previous canvas and leaves manual navigation usable.
   await page.route('**/api/frame?*',route=>route.fulfill({status:400,json:{error:'测试原始目录不存在'}}));

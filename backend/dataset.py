@@ -299,6 +299,14 @@ class Dataset:
                 meta['last_sam_prediction'] = prediction['info']
                 meta['method'] = 'sam2_assisted_manual_correction'
             if reviewed:
+                # Approval also keeps the capture unless a separate manual review excluded it.
+                excluded = old.get('decision_source') == 'manual' and old.get('decision') in {'reject', 'unsure'}
+                if not excluded and (meta.get('decision'), meta.get('decision_source')) != ('keep', 'manual'):
+                    meta.update(decision='keep', decision_source='manual', decision_at=meta['saved_at'])
+                    history = list(old.get('decision_history', []))
+                    history.append({'at': meta['decision_at'], 'decision': 'keep',
+                                    'notes': meta['notes'], 'head_side': direction})
+                    meta['decision_history'] = history
                 meta['stats']['warnings'] = [w for w in meta['stats']['warnings'] if '待人工确认' not in w]
             # Each saved revision is retained independently.
             write_geometry(dest,geometry,valid)

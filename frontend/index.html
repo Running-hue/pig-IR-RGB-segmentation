@@ -66,7 +66,7 @@
 <dialog id="previewDialog"><button id="closePreview" style="float:right">关闭</button><img id="largePreview" alt="放大参考图"></dialog>
 <dialog id="exportDialog"><div class="caption"><strong>导出筛选后的分割成果</strong><button id="exportClose">关闭</button></div>
 <div class="exportFields">
-<label>导出范围<select id="exportScope"><option value="keep">已保留</option><option value="keep_reviewed">已保留且掩码已确认</option><option value="reject">已淘汰</option><option value="unsure">待定</option><option value="pending">未筛选（已分割）</option><option value="all">全部已分割</option></select></label>
+<label>导出范围<select id="exportScope"><option value="keep">已保留</option><option value="reviewed">已确认</option><option value="reviewed_not_rejected">已确认且不是淘汰</option><option value="keep_reviewed">已保留且掩码已确认</option><option value="reject">已淘汰</option><option value="unsure">待定</option><option value="pending">未筛选（已分割）</option><option value="all">全部已分割</option></select></label>
 <div id="exportSummary"></div>
 <label>导出到<div class="folderField"><input id="exportParent" placeholder="选择导出成果的保存位置"><button id="chooseExportParent">选择文件夹</button></div></label>
 <label>新建导出文件夹名<input id="exportName" placeholder="例如：itof_筛选保留_20261118"></label>

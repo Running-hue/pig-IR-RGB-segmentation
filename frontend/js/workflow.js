@@ -258,7 +258,7 @@ async function pollJob(){
 }
 function exportRows(){
   const scope=$('exportScope').value;
-  return state.rows.filter(row=>['draft','corrected','reviewed'].includes(row.status)&&(scope==='all'||(scope==='keep_reviewed'&&row.decision==='keep'&&row.reviewed)||(row.decision||'pending')===scope));
+  return state.rows.filter(row=>['draft','corrected','reviewed'].includes(row.status)&&(scope==='all'||(scope==='reviewed'&&row.reviewed)||(scope==='reviewed_not_rejected'&&row.reviewed&&row.decision!=='reject')||(scope==='keep_reviewed'&&row.decision==='keep'&&row.reviewed)||(row.decision||'pending')===scope));
 }
 function updateExportForm(){
   const rows=exportRows(),failures=workspaceData?.failures||[];
