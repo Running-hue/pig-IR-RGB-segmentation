@@ -38,6 +38,23 @@ def default_prompts(mask):
     return {'box': None, 'points': [[int(x),int(y)]], 'labels': [1]}
 
 
+def prompt_component(mask, prompts):
+    """Retain the component supported by the most foreground prompts."""
+    import numpy as np
+    from .core import cv2
+    count, components, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), 8)
+    if count <= 1:
+        return mask.copy()
+    points = prompts.get('points', [])
+    labels = prompts.get('labels', [])
+    hits = []
+    for index in range(1, count):
+        retained = sum(components[int(p[1]), int(p[0])] == index
+                       for p, label in zip(points, labels) if label == 1)
+        hits.append((retained, int(stats[index, cv2.CC_STAT_AREA]), index))
+    return (components == max(hits)[2]).astype(np.uint8) * 255
+
+
 class SAMPredictor:
     supports_multimask = True
     def __init__(self, device='auto'):
@@ -93,15 +110,7 @@ class SAMPredictor:
         mask = (masks[selected] > 0).astype(np.uint8)*255
         self.last_raw_mask = mask.copy()
         # Remove detached predictions without shrinking or smoothing the pig boundary.
-        from .core import cv2
-        count,components,stats,_ = cv2.connectedComponentsWithStats((mask>0).astype(np.uint8),8)
-        if count>1:
-            hits = []
-            for i in range(1,count):
-                n_hits = sum(components[int(p[1]),int(p[0])]==i for p,l in zip(points,labels) if l==1)
-                hits.append((n_hits,int(stats[i,cv2.CC_STAT_AREA]),i))
-            winner=max(hits)[2]
-            mask=(components==winner).astype(np.uint8)*255
+        mask = prompt_component(mask, prompts)
         return mask, {'model':'SAM 2.1 Hiera Base Plus', 'device':self.device,
                       'config': CONFIG, 'checkpoint_sha256':self.checkpoint_sha256,
                       'candidate_scores': [float(v) for v in scores],

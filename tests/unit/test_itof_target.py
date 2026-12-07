@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.core import np, Image, mask_stats
-from backend.itof_target import infer_target, make_seed, target_prompts, depth_target, metrics
+from backend.itof_target import infer_target, make_seed, target_prompts, depth_target, metrics, trim_thin_appendage
 from backend.auto_review import screen_mask
 from backend.sam_backend import SAMPredictor
 from backend.sam_batch import segment_frame
@@ -62,7 +62,7 @@ class IToFTargetTests(unittest.TestCase):
 
     def test_neighbor_leakage_not_preferred_for_slightly_higher_model_score(self):
         merged=self.mask.copy();merged[10:45,85:150]=255
-        model=SequenceModel([(merged,.99),(self.mask,.97),[(merged,.999),(self.mask,.98)]])
+        model=SequenceModel([(merged,.99),(self.mask,.97),(self.mask,.98),[(merged,.999),(self.mask,.98)]])
         mask,info,_=infer_target(model,self.gray,self.mask,'frame')
         self.assertTrue(np.array_equal(mask,self.mask))
         self.assertEqual(info['itof_target']['status'],'consistent')
@@ -87,6 +87,28 @@ class IToFTargetTests(unittest.TestCase):
         with patch('backend.itof_target.auto_segment',side_effect=ValueError('深度不足')):
             seed,reason=make_seed(self.gray,np.zeros_like(self.depth))
         self.assertTrue(seed.any());self.assertEqual(reason,'深度不足')
+
+    def test_long_thin_appendage_is_removed_and_short_tail_stays(self):
+        mask=np.zeros((480,640),np.uint8)
+        mask[180:300,160:500]=255
+        mask[228:244,40:160]=255
+        mask[232:248,500:522]=255
+        trimmed,removed=trim_thin_appendage(mask)
+        self.assertGreater(removed,400)
+        self.assertFalse(trimmed[228:244,40:140].any())
+        self.assertTrue(trimmed[180:300,180:480].all())
+        self.assertTrue(trimmed[232:248,500:522].all())
+        body=mask.copy();body[228:244,40:160]=0
+        unchanged,kept=trim_thin_appendage(body)
+        self.assertEqual(kept,0)
+        self.assertTrue(np.array_equal(unchanged,body))
+        gray=np.where(mask>0,180,15).astype(np.uint8)
+        model=SequenceModel([(mask,.98),(mask,.98)])
+        result,info,_=infer_target(model,gray,mask,'thin-bar')
+        self.assertGreater(info['itof_target']['thin_appendage_px'],400)
+        self.assertFalse(result[228:244,40:140].any())
+        self.assertTrue(result[232:248,500:522].all())
+        self.assertTrue(result[200:280,220:420].all())
 
     def test_blank_frame_does_not_invent_a_foreground(self):
         with self.assertRaises(ValueError):make_seed(np.zeros_like(self.gray),np.zeros_like(self.depth))
